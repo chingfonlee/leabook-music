@@ -1,0 +1,10 @@
+.venv/
+__pycache__/
+*.pyc
+outputs/
+.hf_token
+*.tmp
+*.mp3
+*.wav
+*.flac
+*.m4a

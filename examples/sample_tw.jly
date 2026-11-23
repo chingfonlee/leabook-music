@@ -1,0 +1,28 @@
+title=微風裡的吉他聲（簡譜排版測試）
+subtitle=路線 C 本機 jianpu-ly + LilyPond 範例
+composer=AI 測試旋律
+poet=繁體中文歌詞測試
+NoIndent
+1=G
+4/4
+4=76
+
+chords=
+g1 d2/fis e2:m7 c2 g2/b a2:m7 d2:7
+g1 b2:m7 e2:m7 c2 d2:7 g1
+c1 d2/c b2:m7 e2:m7 a2:m7 d1:7
+g1 c2 d2:7 a2:m7 d2:7 g1
+
+% --- A 段（主歌，8 小節）---
+0 0 q5, q6, q7, q1 | 3 q2 q1 5 q3 ( q2 ) | q1 q2 q3 q5 q6 q5 q3 q2 | 2 - - 0 |
+q3 q5 q6 q1' 7 q6 q5 | q6 q5 q3 q2 1 - | q6, q1 q2 q3 q5 q3 q2 q1 | 1 - - 0 |
+
+% --- B 段（副歌，8 小節）---
+q5 q6 q1' q1' 1' q7 q6 | q6 q5 q3 q5 5 - | q3 q5 q6 q5 q3 q2 q1 q2 | 2 - - 0 |
+q5 q6 q1' q2' 1' q7 q6 | q6 q5 q3 q2 1 q2 q3 | q5 ( q3 ) 2 q1 q2 1 | 1 - - - |
+
+H:
+微風輕輕 吹過了窗前 帶來遠方熟悉旋律 聲
+吉他弦上閃耀光 溫柔落心房 陪我走過每個夜晚 長
+讓音符飛進星空 照亮了夢想 把心願唱給明天聽 見
+微笑迎向晨曦光 不再怕孤單流浪 心裡永遠留 存

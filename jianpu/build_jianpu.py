@@ -1,0 +1,583 @@
+"""Convert SheetSage2 events.json + WhisperX lyrics_chars.json into a jianpu-ly (.jly) file.
+
+Designed to enforce exact barcheck timing so jianpu-ly + LilyPond always compile cleanly.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from jianpu.chord_mapper import format_chord_with_beats
+from jianpu.guitar_difficulty import (
+    FLAT_PLAY_KEYS,
+    PC_TO_FLAT,
+    PC_TO_SHARP,
+    choose_best_capo,
+    transform_chord_symbol,
+)
+from jianpu.render_pdf import render_jly
+
+KEY_TO_PC = {
+    "C": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3,
+    "E": 4, "F": 5, "F#": 6, "Gb": 6, "G": 7, "G#": 8,
+    "Ab": 8, "A": 9, "A#": 10, "Bb": 10, "B": 11,
+}
+
+# Scale degree mapping for major keys (semitone offset 0..11 -> jianpu degree)
+SEMITONE_TO_DEGREE_SHARP = {
+    0: "1", 1: "#1", 2: "2", 3: "#2", 4: "3", 5: "4",
+    6: "#4", 7: "5", 8: "#5", 9: "6", 10: "#6", 11: "7",
+}
+SEMITONE_TO_DEGREE_FLAT = {
+    0: "1", 1: "b2", 2: "2", 3: "b3", 4: "3", 5: "4",
+    6: "b5", 7: "5", 8: "b6", 9: "6", 10: "b7", 11: "7",
+}
+FLAT_KEYS = {"F", "Bb", "Eb", "Ab", "Db", "Gb"}
+
+
+@dataclass
+class NoteEvent:
+    start: float
+    end: float
+    midi: int
+
+
+@dataclass
+class ChordEvent:
+    start: float
+    end: float
+    symbol: str
+
+
+@dataclass
+class LyricChar:
+    char: str
+    start: float
+    end: float
+
+
+def parse_key_signature(key_str: str) -> tuple[str, int, bool]:
+    """Parse key string like 'G', 'A:major', 'G major', 'E minor', 'Em' into (jly_key, tonic_pc, use_flats).
+
+    For minor keys, maps to relative major tonic for movable-Do 1=Major notation (standard in C-pop jianpu).
+    """
+    raw = (key_str or "C").strip().replace(":", " ")
+    parts = raw.split()
+    root = parts[0]
+    is_minor = False
+    if len(parts) > 1 and parts[1].lower().startswith("min"):
+        is_minor = True
+    elif root.endswith("m") and len(root) >= 2 and not root.endswith("maj"):
+        is_minor = True
+        root = root[:-1]
+
+    root = root[0].upper() + root[1:]
+    pc = KEY_TO_PC.get(root, 0)
+    if is_minor:
+        # Relative major is +3 semitones
+        rel_pc = (pc + 3) % 12
+        rel_names = ["C", "Db", "D", "Eb", "E", "F", "F#", "G", "Ab", "A", "Bb", "B"]
+        jly_key = rel_names[rel_pc]
+        return jly_key, rel_pc, jly_key in FLAT_KEYS
+
+    return root, pc, root in FLAT_KEYS
+
+
+def choose_base_midi(notes: list[NoteEvent], tonic_pc: int) -> int:
+    """Pick the tonic octave closest to the vocal melody's median pitch so most notes sit in 1..7."""
+    if not notes:
+        return 60 + tonic_pc - (12 if tonic_pc >= 7 else 0)
+    pitches = sorted(n.midi for n in notes)
+    med = pitches[len(pitches) // 2]
+    # Test candidate tonic octaves (e.g. C2..B6) and pick the one where `med` is closest to degree ~3-4 (base + 5)
+    candidates = [12 * oct_i + tonic_pc for oct_i in range(2, 8)]
+    return min(candidates, key=lambda b: abs((med - 5) - b))
+
+
+def midi_to_jianpu_pitch(midi: int, tonic_pc: int, use_flats: bool = False, base_midi: int | None = None) -> str:
+    """Convert a MIDI note number to movable-Do jianpu pitch token (degree + octave dots)."""
+    if base_midi is None:
+        base_midi = 60 + tonic_pc - (12 if tonic_pc >= 7 else 0)
+
+    diff = midi - base_midi
+    oct_shift = diff // 12
+    semitone = diff % 12
+    deg = (SEMITONE_TO_DEGREE_FLAT if use_flats else SEMITONE_TO_DEGREE_SHARP)[semitone]
+
+    if oct_shift > 0:
+        dots = "'" * oct_shift
+    elif oct_shift < 0:
+        dots = "," * (-oct_shift)
+    else:
+        dots = ""
+    return f"{deg}{dots}"
+
+
+def load_song_events(events_path: Path) -> dict[str, Any]:
+    """Load and normalize events.json (supports structured dict or SheetSage2 event-list schema)."""
+    raw = json.loads(events_path.read_text(encoding="utf-8"))
+
+    # Case 1: Already structured dict with explicit notes/chords
+    if isinstance(raw, dict) and ("notes" in raw or "melody_vocal" in raw):
+        notes_raw = raw.get("melody_vocal") or raw.get("notes") or []
+        notes = [
+            NoteEvent(float(n["start"]), float(n["end"]), int(n["midi"]))
+            for n in notes_raw
+            if float(n["end"]) > float(n["start"])
+        ]
+        chords = [
+            ChordEvent(float(c["start"]), float(c["end"]), str(c.get("symbol") or c.get("chord") or "N"))
+            for c in raw.get("chords", [])
+            if float(c["end"]) > float(c["start"])
+        ]
+        return {
+            "title": raw.get("title", events_path.stem),
+            "key": raw.get("key", "C"),
+            "time_signature": raw.get("time_signature", "4/4"),
+            "tempo": float(raw.get("tempo", 90.0)),
+            "notes": sorted(notes, key=lambda x: x.start),
+            "chords": sorted(chords, key=lambda x: x.start),
+        }
+
+    # Case 2: SheetSage2 native schema_version == "v1"
+    if isinstance(raw, dict) and raw.get("schema_version") == "v1" and isinstance(raw.get("events"), list):
+        key = "C"
+        time_sig = "4/4"
+        tempo = 90.0
+        notes: list[NoteEvent] = []
+        raw_chords: list[tuple[float, str]] = []
+        downbeats: list[float] = []
+        max_time = 0.0
+
+        for ev in raw["events"]:
+            t = float(ev.get("time", 0.0))
+            if t > max_time:
+                max_time = t
+            vals = ev.get("values") or {}
+            if "key" in vals and vals["key"]:
+                key = str(vals["key"])
+            rhythm = vals.get("rhythm") or {}
+            if "meter" in rhythm and isinstance(rhythm["meter"], list) and len(rhythm["meter"]) == 2:
+                time_sig = f"{int(rhythm['meter'][0])}/{int(rhythm['meter'][1])}"
+            if rhythm.get("eighth_position") == 0:
+                downbeats.append(t)
+            if "chord" in vals and vals["chord"]:
+                raw_chords.append((t, str(vals["chord"])))
+            for m_item in vals.get("melody") or []:
+                # track == 0 is vocal melody; track == 1 is instrumental melody
+                if int(m_item.get("track", 0)) != 0:
+                    continue
+                pitch = int(m_item["pitch"])
+                end_t = float(m_item.get("end_time", t + 0.25))
+                if end_t > max_time:
+                    max_time = end_t
+                if end_t > t:
+                    notes.append(NoteEvent(t, end_t, pitch))
+
+        # Estimate tempo from sibling score.abc Q:1/4=... or median downbeat spacing
+        abc_sibling = events_path.parent / "score.abc"
+        if abc_sibling.is_file():
+            for ln in abc_sibling.read_text(encoding="utf-8", errors="replace").splitlines():
+                if ln.startswith("Q:"):
+                    parts = ln.split("=")
+                    if len(parts) == 2:
+                        try:
+                            tempo = float(parts[1].strip())
+                            break
+                        except ValueError:
+                            pass
+        elif len(downbeats) >= 3:
+            num, den = (int(x) for x in time_sig.split("/"))
+            beats_per_bar = num * (4.0 / den)
+            diffs = sorted(downbeats[i + 1] - downbeats[i] for i in range(len(downbeats) - 1) if downbeats[i + 1] > downbeats[i])
+            if diffs:
+                med_bar = diffs[len(diffs) // 2]
+                if med_bar > 0.2:
+                    tempo = round(60.0 * beats_per_bar / med_bar, 1)
+
+        # Convert chord onset list into [start, end] spans
+        chords: list[ChordEvent] = []
+        for i, (ct, csym) in enumerate(raw_chords):
+            next_t = raw_chords[i + 1][0] if i + 1 < len(raw_chords) else max_time + 1.0
+            if next_t > ct:
+                chords.append(ChordEvent(ct, next_t, csym))
+
+        return {
+            "title": events_path.parent.name,
+            "key": key,
+            "time_signature": time_sig,
+            "tempo": tempo,
+            "notes": sorted(notes, key=lambda x: x.start),
+            "chords": sorted(chords, key=lambda x: x.start),
+        }
+
+    # Case 3: Generic flat event list [{"type": "key"|"chord"|"note"|"melody_vocal"|..., ...}]
+    events = raw if isinstance(raw, list) else raw.get("events", [])
+    key = "C"
+    time_sig = "4/4"
+    tempo = 90.0
+    notes: list[NoteEvent] = []
+    chords: list[ChordEvent] = []
+
+    for ev in events:
+        etype = str(ev.get("type", "")).lower()
+        if etype == "key" and ev.get("value"):
+            key = str(ev["value"])
+        elif etype in ("time_signature", "meter") and ev.get("value"):
+            time_sig = str(ev["value"])
+        elif etype == "tempo" and ev.get("value"):
+            tempo = float(ev["value"])
+        elif etype in ("note", "melody", "melody_vocal"):
+            start = float(ev.get("start", ev.get("onset", 0.0)))
+            end = float(ev.get("end", ev.get("offset", start + 0.5)))
+            midi = int(ev.get("midi", ev.get("pitch", 60)))
+            if end > start:
+                notes.append(NoteEvent(start, end, midi))
+        elif etype in ("chord", "chord_full"):
+            start = float(ev.get("start", ev.get("onset", 0.0)))
+            end = float(ev.get("end", ev.get("offset", start + 1.0)))
+            sym = str(ev.get("symbol", ev.get("value", "N")))
+            if end > start:
+                chords.append(ChordEvent(start, end, sym))
+
+    return {
+        "title": events_path.stem,
+        "key": key,
+        "time_signature": time_sig,
+        "tempo": tempo,
+        "notes": sorted(notes, key=lambda x: x.start),
+        "chords": sorted(chords, key=lambda x: x.start),
+    }
+
+
+def load_lyrics_chars(lyrics_path: Path | None) -> list[LyricChar]:
+    if not lyrics_path or not lyrics_path.is_file():
+        return []
+    raw = json.loads(lyrics_path.read_text(encoding="utf-8"))
+    items = raw if isinstance(raw, list) else raw.get("chars", [])
+    out: list[LyricChar] = []
+    for item in items:
+        ch = str(item.get("char", "")).strip()
+        if not ch:
+            continue
+        out.append(LyricChar(ch, float(item["start"]), float(item.get("end", item["start"]))))
+    return sorted(out, key=lambda x: x.start)
+
+
+def _emit_duration_tokens(pitch_tok: str, units_8th: int) -> list[str]:
+    """Convert a pitch token (or '0' rest) lasting `units_8th` eighth-notes into jianpu-ly tokens."""
+    is_rest = pitch_tok == "0"
+    tokens: list[str] = []
+    rem = units_8th
+    first = True
+
+    # Greedy decomposition in eighth-note units (1=8th, 2=quarter, 3=dotted quarter, 4=half, 6=dotted half, 8=whole)
+    while rem > 0:
+        if rem >= 8:
+            if is_rest:
+                tokens.extend(["0", "0", "0", "0"])
+            elif first:
+                tokens.extend([pitch_tok, "-", "-", "-"])
+            else:
+                tokens.extend(["-", "-", "-", "-"])
+            rem -= 8
+        elif rem >= 6:
+            if is_rest:
+                tokens.extend(["0", "0", "0"])
+            elif first:
+                tokens.extend([pitch_tok, "-", "-"])
+            else:
+                tokens.extend(["-", "-", "-"])
+            rem -= 6
+        elif rem >= 4:
+            if is_rest:
+                tokens.extend(["0", "0"])
+            elif first:
+                tokens.extend([pitch_tok, "-"])
+            else:
+                tokens.extend(["-", "-"])
+            rem -= 4
+        elif rem == 3:
+            if is_rest:
+                tokens.extend(["0", "q0"])
+            elif first:
+                tokens.append(f"{pitch_tok}.")
+            else:
+                tokens.extend(["-", f"~ q{pitch_tok}"])
+            rem -= 3
+        elif rem == 2:
+            if is_rest:
+                tokens.append("0")
+            elif first:
+                tokens.append(pitch_tok)
+            else:
+                tokens.append("-")
+            rem -= 2
+        else:  # rem == 1
+            if is_rest:
+                tokens.append("q0")
+            elif first:
+                tokens.append(f"q{pitch_tok}")
+            else:
+                tokens.append(f"~ q{pitch_tok}")
+            rem -= 1
+        first = False
+
+    return tokens
+
+
+def align_lyrics_to_notes(
+    notes: list[NoteEvent],
+    lyrics: list[LyricChar],
+    tolerance_sec: float = 0.30,
+) -> list[str]:
+    """Monotonically align each Chinese lyric character to the closest vocal note onset."""
+    if not notes or not lyrics:
+        return []
+
+    assigned: list[str] = [""] * len(notes)
+    note_idx = 0
+
+    for lyr in lyrics:
+        best_i = None
+        best_dist = tolerance_sec + 1.0
+        for i in range(note_idx, len(notes)):
+            dist = abs(notes[i].start - lyr.start)
+            if dist <= tolerance_sec and dist < best_dist:
+                best_dist = dist
+                best_i = i
+            elif notes[i].start - lyr.start > tolerance_sec:
+                break
+        if best_i is not None:
+            assigned[best_i] = lyr.char
+            note_idx = best_i + 1
+
+    return assigned
+
+
+def build_jly_text(
+    song: dict[str, Any],
+    lyrics: list[LyricChar],
+    title: str | None = None,
+    subtitle: str | None = None,
+    capo: str = "none",
+    difficulty: str = "original",
+) -> str:
+    """Build a barcheck-safe jianpu-ly (.jly) document from normalized song events and lyrics."""
+    song_title = title or song.get("title", "Untitled")
+    jly_key, tonic_pc, use_flats = parse_key_signature(song.get("key", "C"))
+    time_sig = song.get("time_signature", "4/4")
+    tempo = int(round(float(song.get("tempo", 90.0))))
+
+    num, den = (int(x) for x in time_sig.split("/"))
+    beats_per_bar = num * (4.0 / den)
+    bar_8ths = int(round(beats_per_bar * 2))
+    sec_per_beat = 60.0 / max(tempo, 30)
+    sec_per_8th = sec_per_beat / 2.0
+
+    notes: list[NoteEvent] = song["notes"]
+    chords: list[ChordEvent] = song["chords"]
+
+    # Optional guitar Capo transposition & chord difficulty simplification (melody jianpu stays movable-Do!)
+    capo_frets = 0
+    play_key = jly_key
+    capo_banner = ""
+    capo_norm = str(capo or "none").strip().lower()
+    diff_norm = str(difficulty or "original").strip().lower()
+
+    if capo_norm == "auto":
+        spans = [(c.symbol, c.end - c.start) for c in chords]
+        plan = choose_best_capo(spans, jly_key, difficulty=diff_norm)
+        capo_frets = plan.capo
+        play_key = plan.play_key
+        diff_label = {"easy": "新手簡易版", "standard": "標準彈唱版", "original": "原曲和弦"}[diff_norm]
+        capo_banner = f"Key: {jly_key} | Play: {play_key} | Capo: {capo_frets}（{diff_label}，開放和弦 {int(plan.open_ratio * 100)}%）"
+    elif capo_norm not in ("none", ""):
+        capo_frets = int(capo_norm) % 12
+        play_pc = (tonic_pc - capo_frets) % 12
+        play_key = PC_TO_FLAT[play_pc] if PC_TO_FLAT[play_pc] in FLAT_PLAY_KEYS else PC_TO_SHARP[play_pc]
+        diff_label = {"easy": "新手簡易版", "standard": "標準彈唱版", "original": "原曲和弦"}[diff_norm]
+        capo_banner = f"Key: {jly_key} | Play: {play_key} | Capo: {capo_frets}（{diff_label}）"
+    elif diff_norm != "original":
+        diff_label = {"easy": "新手簡易版", "standard": "標準彈唱版"}[diff_norm]
+        capo_banner = f"Key: {jly_key}（{diff_label}）"
+
+    if capo_frets != 0 or diff_norm != "original":
+        play_use_flats = play_key in FLAT_PLAY_KEYS
+        chords = [
+            ChordEvent(
+                c.start,
+                c.end,
+                transform_chord_symbol(
+                    c.symbol,
+                    transpose_semitones=-capo_frets,
+                    difficulty=diff_norm,
+                    use_flats=play_use_flats,
+                ),
+            )
+            for c in chords
+        ]
+
+    effective_subtitle = " — ".join([x for x in (subtitle, capo_banner) if x]) or None
+    base_midi = choose_base_midi(notes, tonic_pc)
+
+    total_sec = max(
+        [n.end for n in notes] + [c.end for c in chords] + [beats_per_bar * sec_per_beat]
+    )
+    total_8ths = int(round(total_sec / sec_per_8th))
+    total_bars = max(1, (total_8ths + bar_8ths - 1) // bar_8ths)
+    grid_len = total_bars * bar_8ths
+
+    # Quantize monophonic vocal melody onto 8th-note grid
+    # Each slot holds (note_idx | None, midi | None, is_onset)
+    assigned_chars = align_lyrics_to_notes(notes, lyrics)
+    grid_note_idx: list[int | None] = [None] * grid_len
+    grid_onset: list[bool] = [False] * grid_len
+
+    for idx, n in enumerate(notes):
+        s_slot = max(0, min(grid_len - 1, int(round(n.start / sec_per_8th))))
+        e_slot = max(s_slot + 1, min(grid_len, int(round(n.end / sec_per_8th))))
+        for t in range(s_slot, e_slot):
+            if grid_note_idx[t] is None:
+                grid_note_idx[t] = idx
+                grid_onset[t] = (t == s_slot)
+
+    # Render melody bar-by-bar (guaranteed exact bar_8ths per bar) and collect aligned Hanzi lyrics
+    bar_strings: list[str] = []
+    emitted_lyrics: list[str] = []
+
+    for b in range(total_bars):
+        b_start = b * bar_8ths
+        b_end = b_start + bar_8ths
+        tokens: list[str] = []
+        t = b_start
+        while t < b_end:
+            n_idx = grid_note_idx[t]
+            run_end = t + 1
+            while run_end < b_end and grid_note_idx[run_end] == n_idx and not grid_onset[run_end]:
+                run_end += 1
+            dur_8ths = run_end - t
+            if n_idx is None:
+                tokens.extend(_emit_duration_tokens("0", dur_8ths))
+            else:
+                pitch = midi_to_jianpu_pitch(notes[n_idx].midi, tonic_pc, use_flats=use_flats, base_midi=base_midi)
+                is_continuation_across_bar = not grid_onset[t]
+                if is_continuation_across_bar:
+                    # Tie across barline from previous bar
+                    toks = _emit_duration_tokens(pitch, dur_8ths)
+                    if toks and toks[0] != "-":
+                        tokens.append("~")
+                    tokens.extend(toks)
+                else:
+                    tokens.extend(_emit_duration_tokens(pitch, dur_8ths))
+                    if assigned_chars:
+                        ch = assigned_chars[n_idx]
+                        emitted_lyrics.append(ch if ch else "—")
+            t = run_end
+        bar_strings.append(" ".join(tokens))
+
+    # Quantize chords onto 8th-note grid bar-by-bar
+    chord_grid: list[str] = ["N"] * grid_len
+    for c in chords:
+        s_slot = max(0, min(grid_len - 1, int(round(c.start / sec_per_8th))))
+        e_slot = max(s_slot + 1, min(grid_len, int(round(c.end / sec_per_8th))))
+        for t in range(s_slot, e_slot):
+            chord_grid[t] = c.symbol
+
+    chord_lines: list[str] = []
+    for b in range(total_bars):
+        b_start = b * bar_8ths
+        b_end = b_start + bar_8ths
+        b_chords: list[str] = []
+        t = b_start
+        while t < b_end:
+            sym = chord_grid[t]
+            run_end = t + 1
+            while run_end < b_end and chord_grid[run_end] == sym:
+                run_end += 1
+            dur_beats = (run_end - t) * 0.5
+            b_chords.extend(format_chord_with_beats(sym, dur_beats))
+            t = run_end
+        chord_lines.append(" ".join(b_chords))
+
+    # Assemble .jly document
+    lines = [
+        f"title={song_title}",
+    ]
+    if effective_subtitle:
+        lines.append(f"subtitle={effective_subtitle}")
+    lines.extend([
+        "NoIndent",
+        f"1={jly_key}",
+        time_sig,
+        f"4={tempo}",
+        "",
+        "chords=",
+    ])
+    for i in range(0, len(chord_lines), 4):
+        lines.append(" ".join(chord_lines[i:i + 4]))
+    lines.append("")
+
+    for i in range(0, len(bar_strings), 4):
+        lines.append(" | ".join(bar_strings[i:i + 4]) + " |")
+
+    if emitted_lyrics:
+        lines.append("")
+        lines.append("H:")
+        # Group into readable lines of ~16 chars
+        for i in range(0, len(emitted_lyrics), 16):
+            lines.append(" ".join(emitted_lyrics[i:i + 16]))
+
+    lines.append("")
+    return "\n".join(lines)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description="Build .jly (and optional PDF) from events.json + lyrics_chars.json")
+    parser.add_argument("--events", type=Path, required=True, help="Path to SheetSage2 events.json")
+    parser.add_argument("--lyrics", type=Path, default=None, help="Optional path to WhisperX lyrics_chars.json")
+    parser.add_argument("--out", type=Path, required=True, help="Output .jly path")
+    parser.add_argument("--title", default=None, help="Override song title")
+    parser.add_argument("--subtitle", default=None, help="Optional subtitle")
+    parser.add_argument(
+        "--capo",
+        default="none",
+        help="Guitar capo fret: 'none' (default), 'auto' (optimize open chords), or integer 0..11",
+    )
+    parser.add_argument(
+        "--difficulty",
+        choices=["original", "standard", "easy"],
+        default="original",
+        help="Guitar chord simplification level",
+    )
+    parser.add_argument("--render-pdf", action="store_true", help="Also compile .jly into PDF via LilyPond")
+    parser.add_argument("--png", action="store_true", help="Also render PNG preview (with --render-pdf)")
+    args = parser.parse_args()
+
+    song = load_song_events(args.events)
+    lyrics = load_lyrics_chars(args.lyrics)
+    jly_text = build_jly_text(
+        song,
+        lyrics,
+        title=args.title,
+        subtitle=args.subtitle,
+        capo=args.capo,
+        difficulty=args.difficulty,
+    )
+
+    args.out.parent.mkdir(parents=True, exist_ok=True)
+    args.out.write_text(jly_text, encoding="utf-8", newline="\n")
+    print(f"jly: {args.out}")
+
+    if args.render_pdf:
+        outputs = render_jly(args.out, output_dir=args.out.parent, also_png=args.png)
+        for k, v in outputs.items():
+            print(f"{k}: {v}")
+
+
+if __name__ == "__main__":
+    main()
