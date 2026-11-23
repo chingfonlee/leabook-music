@@ -38,7 +38,8 @@ def main() -> None:
 
         print(f"SHEETSAGE2_START {song_id} ({audio_path.name})", flush=True)
         t0 = time.monotonic()
-        result = model.transcribe(str(audio_path), output_dir=str(song_out))
+        with torch.inference_mode():
+            result = model.transcribe(str(audio_path), output_dir=str(song_out))
 
         # Ensure events.json and score.abc are written even if model returns them in-memory only
         events_path = song_out / "events.json"

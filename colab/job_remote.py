@@ -66,6 +66,7 @@ env = dict(
     PYTORCH_CUDA_ALLOC_CONF="expandable_segments:True",
     HF_HOME=str(ROOT / "hf-cache"),
     UV_CACHE_DIR=str(ROOT / "uv-cache"),
+    UV_HTTP_TIMEOUT="300",
     TOKENIZERS_PARALLELISM="false",
     MPLBACKEND="Agg",
     QT_QPA_PLATFORM="offscreen",

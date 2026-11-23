@@ -158,8 +158,14 @@ def main() -> None:
     cc_t2s = OpenCC("t2s")
     cc_s2tw = OpenCC("s2twp")
 
-    print(f"Loading WhisperX large-v3 + zh align model on {device}...", flush=True)
-    asr_model = whisperx.load_model("large-v3", device, compute_type=compute_type, language="zh")
+    print(f"Loading WhisperX large-v3 (Silero VAD) + zh align model on {device}...", flush=True)
+    asr_model = whisperx.load_model(
+        "large-v3",
+        device,
+        compute_type=compute_type,
+        language="zh",
+        vad_method="silero",
+    )
     align_model, align_meta = whisperx.load_align_model(language_code="zh", device=device)
 
     for item in items:

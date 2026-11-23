@@ -139,8 +139,44 @@ def test_build_and_render_e2e() -> None:
     print(f"PASS test_build_and_render_e2e -> {outputs['pdf']}")
 
 
+def test_edge_cases_waltz_bom_crossbar() -> None:
+    """Verify 3/4 waltz meter, minor key, cross-bar ties, empty lyrics, and Windows UTF-8 BOM + CRLF."""
+    out_dir = ROOT / "outputs" / "offline_edge_test"
+    out_dir.mkdir(parents=True, exist_ok=True)
+
+    # 3/4 waltz at 120 BPM (0.5s/beat, 1.5s/bar), E minor (-> 1=G), note crossing barline at 1.5s, no lyrics
+    waltz_events = {
+        "title": "華爾滋與跨小節連線測試",
+        "key": "E:minor",
+        "time_signature": "3/4",
+        "tempo": 120,
+        "chords": [
+            {"start": 0.0, "end": 1.5, "symbol": "Em"},
+            {"start": 1.5, "end": 3.0, "symbol": "B7"},
+        ],
+        "melody_vocal": [
+            {"start": 0.0, "end": 1.0, "midi": 64},
+            {"start": 1.0, "end": 2.0, "midi": 67},  # crosses 1.5s barline!
+            {"start": 2.0, "end": 3.0, "midi": 66},
+        ],
+    }
+    ev_path = out_dir / "waltz_events.json"
+    ev_path.write_text(json.dumps(waltz_events, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    song = load_song_events(ev_path)
+    jly_text = build_jly_text(song, lyrics=[], capo="auto", difficulty="easy")
+    jly_path = out_dir / "waltz_bom.jly"
+    # Intentionally write with UTF-8 BOM + Windows CRLF to verify render_pdf.py resilience
+    jly_path.write_bytes(b"\xef\xbb\xbf" + jly_text.replace("\n", "\r\n").encode("utf-8"))
+
+    outputs = render_jly(jly_path, output_dir=out_dir, also_png=False)
+    assert outputs["pdf"].is_file() and outputs["pdf"].stat().st_size > 1000
+    print(f"PASS test_edge_cases_waltz_bom_crossbar -> {outputs['pdf']}")
+
+
 if __name__ == "__main__":
     test_chord_mapper()
     test_guitar_difficulty()
     test_build_and_render_e2e()
+    test_edge_cases_waltz_bom_crossbar()
     print("ALL_OFFLINE_TESTS_PASSED")

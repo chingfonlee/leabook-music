@@ -83,8 +83,8 @@ def render_jly(
     ly_path = output_dir / f"{stem}.ly"
     pdf_path = output_dir / f"{stem}.pdf"
 
-    # Step 1: Run jianpu-ly via current Python interpreter (normalize CRLF -> LF for Windows safety)
-    jly_bytes = jly_path.read_bytes().replace(b"\r\n", b"\n").replace(b"\r", b"\n")
+    # Step 1: Run jianpu-ly via current Python interpreter (strip UTF-8 BOM + normalize CRLF -> LF for Windows safety)
+    jly_bytes = jly_path.read_bytes().lstrip(b"\xef\xbb\xbf").replace(b"\r\n", b"\n").replace(b"\r", b"\n")
     proc = subprocess.run(
         [sys.executable, "-m", "jianpu_ly"],
         input=jly_bytes,
