@@ -19,7 +19,14 @@ from jianpu.guitar_difficulty import (
     choose_best_capo,
     transform_chord_symbol,
 )
+from jianpu.lyrics_verifier import (
+    TimedChar,
+    align_official_lyrics_to_note_spans,
+    read_official_lyrics_raw,
+    verify_jly_lyrics_against_official,
+)
 from jianpu.render_pdf import render_jly
+from jianpu.timing_verifier import BeatGridMapper, verify_timing_alignment
 
 KEY_TO_PC = {
     "C": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3,
@@ -211,6 +218,7 @@ def load_song_events(events_path: Path) -> dict[str, Any]:
             "key": key,
             "time_signature": time_sig,
             "tempo": tempo,
+            "downbeats": downbeats,
             "notes": sorted(notes, key=lambda x: x.start),
             "chords": sorted(chords, key=lambda x: x.start),
         }
@@ -366,6 +374,7 @@ def build_jly_text(
     subtitle: str | None = None,
     capo: str = "none",
     difficulty: str = "original",
+    official_lyrics_text: str | None = None,
 ) -> str:
     """Build a barcheck-safe jianpu-ly (.jly) document from normalized song events and lyrics."""
     song_title = title or song.get("title", "Untitled")
@@ -422,29 +431,59 @@ def build_jly_text(
             for c in chords
         ]
 
-    effective_subtitle = " — ".join([x for x in (subtitle, capo_banner) if x]) or None
+    effective_subtitle = subtitle or capo_banner or None
     base_midi = choose_base_midi(notes, tonic_pc)
 
     total_sec = max(
         [n.end for n in notes] + [c.end for c in chords] + [beats_per_bar * sec_per_beat]
     )
-    total_8ths = int(round(total_sec / sec_per_8th))
+    downbeats: list[float] = [float(x) for x in (song.get("downbeats") or [])]
+    mapper = BeatGridMapper(
+        downbeats=downbeats,
+        bar_8ths=bar_8ths,
+        fallback_sec_per_8th=sec_per_8th,
+        max_sec=total_sec,
+    )
+    total_8ths = max(bar_8ths, int(round(mapper.time_to_8th_float(total_sec))))
     total_bars = max(1, (total_8ths + bar_8ths - 1) // bar_8ths)
     grid_len = total_bars * bar_8ths
 
-    # Quantize monophonic vocal melody onto 8th-note grid
-    # Each slot holds (note_idx | None, midi | None, is_onset)
-    assigned_chars = align_lyrics_to_notes(notes, lyrics)
+    # Quantize monophonic vocal melody onto beat-warped 8th-note grid without silently dropping note onsets
     grid_note_idx: list[int | None] = [None] * grid_len
     grid_onset: list[bool] = [False] * grid_len
 
     for idx, n in enumerate(notes):
-        s_slot = max(0, min(grid_len - 1, int(round(n.start / sec_per_8th))))
-        e_slot = max(s_slot + 1, min(grid_len, int(round(n.end / sec_per_8th))))
-        for t in range(s_slot, e_slot):
-            if grid_note_idx[t] is None:
-                grid_note_idx[t] = idx
-                grid_onset[t] = (t == s_slot)
+        s_slot = mapper.time_to_8th_slot(n.start, grid_len)
+        e_slot = mapper.time_to_8th_end_slot(s_slot, n.end, grid_len)
+        # If an onset lands on another note's exact onset slot, nudge +1 slot if available
+        if grid_onset[s_slot] and s_slot + 1 < grid_len and not grid_onset[s_slot + 1]:
+            s_slot += 1
+            e_slot = max(e_slot, s_slot + 1)
+        if not grid_onset[s_slot]:
+            grid_note_idx[s_slot] = idx
+            grid_onset[s_slot] = True
+            for t in range(s_slot + 1, e_slot):
+                if grid_note_idx[t] is None:
+                    grid_note_idx[t] = idx
+                    grid_onset[t] = False
+
+    # Collect exact rendered note onsets in chronological order for 1-to-1 lyric alignment
+    rendered_note_indices: list[int] = [
+        grid_note_idx[t] for t in range(grid_len) if grid_onset[t] and grid_note_idx[t] is not None
+    ]
+    assigned_by_note_idx: dict[int, str] = {}
+    if official_lyrics_text is not None and rendered_note_indices:
+        rendered_spans = [(notes[ni].start, notes[ni].end) for ni in rendered_note_indices]
+        timed_asr = [TimedChar(char=c.char, start=c.start, end=c.end) for c in lyrics]
+        aligned_chars = align_official_lyrics_to_note_spans(
+            rendered_spans, timed_asr, official_lyrics_text
+        )
+        for ni, ch in zip(rendered_note_indices, aligned_chars):
+            assigned_by_note_idx[ni] = ch
+    elif lyrics:
+        raw_assigned = align_lyrics_to_notes(notes, lyrics)
+        for ni, ch in enumerate(raw_assigned):
+            assigned_by_note_idx[ni] = ch
 
     # Render melody bar-by-bar (guaranteed exact bar_8ths per bar) and collect aligned Hanzi lyrics
     bar_strings: list[str] = []
@@ -474,19 +513,30 @@ def build_jly_text(
                     tokens.extend(toks)
                 else:
                     tokens.extend(_emit_duration_tokens(pitch, dur_8ths))
-                    if assigned_chars:
-                        ch = assigned_chars[n_idx]
+                    if assigned_by_note_idx:
+                        ch = assigned_by_note_idx.get(n_idx, "")
                         emitted_lyrics.append(ch if ch else "—")
             t = run_end
         bar_strings.append(" ".join(tokens))
 
-    # Quantize chords onto 8th-note grid bar-by-bar
+    # Quantize chords onto beat-warped 8th-note grid bar-by-bar
     chord_grid: list[str] = ["N"] * grid_len
     for c in chords:
-        s_slot = max(0, min(grid_len - 1, int(round(c.start / sec_per_8th))))
-        e_slot = max(s_slot + 1, min(grid_len, int(round(c.end / sec_per_8th))))
+        # Ignore leading-silence N chord before Bar 1's real downbeat
+        if mapper.use_grid and c.end <= mapper.leading_offset_sec + 1e-3:
+            continue
+        s_slot = mapper.time_to_8th_slot(c.start, grid_len)
+        e_slot = mapper.time_to_8th_end_slot(s_slot, c.end, grid_len)
         for t in range(s_slot, e_slot):
             chord_grid[t] = c.symbol
+
+    timing_rep = verify_timing_alignment(
+        mapper=mapper,
+        rendered_bars=total_bars,
+        chord_starts=[(c.start, c.symbol) for c in chords],
+        strict=False,
+    )
+    song["_timing_report"] = timing_rep
 
     chord_lines: list[str] = []
     for b in range(total_bars):
@@ -539,7 +589,13 @@ def build_jly_text(
 def main() -> None:
     parser = argparse.ArgumentParser(description="Build .jly (and optional PDF) from events.json + lyrics_chars.json")
     parser.add_argument("--events", type=Path, required=True, help="Path to SheetSage2 events.json")
-    parser.add_argument("--lyrics", type=Path, default=None, help="Optional path to WhisperX lyrics_chars.json")
+    parser.add_argument("--lyrics", type=Path, default=None, help="Optional path to WhisperX lyrics_chars.json (used for timing)")
+    parser.add_argument(
+        "--official-lyrics",
+        type=Path,
+        default=None,
+        help="User-provided official lyrics (.txt or .pdf). ASR is used ONLY for timing; 100%% of emitted lyrics are verified against this file.",
+    )
     parser.add_argument("--out", type=Path, required=True, help="Output .jly path")
     parser.add_argument("--title", default=None, help="Override song title")
     parser.add_argument("--subtitle", default=None, help="Optional subtitle")
@@ -560,6 +616,11 @@ def main() -> None:
 
     song = load_song_events(args.events)
     lyrics = load_lyrics_chars(args.lyrics)
+
+    official_raw_text: str | None = None
+    if args.official_lyrics is not None:
+        official_raw_text = read_official_lyrics_raw(args.official_lyrics)
+
     jly_text = build_jly_text(
         song,
         lyrics,
@@ -567,7 +628,16 @@ def main() -> None:
         subtitle=args.subtitle,
         capo=args.capo,
         difficulty=args.difficulty,
+        official_lyrics_text=official_raw_text,
     )
+
+    if official_raw_text is not None:
+        report = verify_jly_lyrics_against_official(jly_text, official_raw_text, strict=True)
+        print(f"lyrics_verify: {report.message}")
+
+    timing_rep = song.get("_timing_report")
+    if timing_rep is not None:
+        print(f"timing_verify: {timing_rep.message}")
 
     args.out.parent.mkdir(parents=True, exist_ok=True)
     args.out.write_text(jly_text, encoding="utf-8", newline="\n")

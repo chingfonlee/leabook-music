@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import glob
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -67,12 +68,41 @@ def inject_cjk_font_paper_block(ly_text: str, font_name: str = "Microsoft JhengH
     return font_block + ly_text
 
 
+def inject_bars_per_line(ly_text: str, bars_per_line: int = 4) -> str:
+    """Enforce a fixed number of measures per system (default: 4 bars per line) in the visual score."""
+    if not bars_per_line or bars_per_line <= 0:
+        return ly_text
+
+    # Only modify the visual layout score (stop before the MIDI score block if present)
+    midi_marker = ly_text.find("\\midi")
+    if midi_marker != -1:
+        # Walk back to the \score that contains \midi
+        score_start = ly_text.rfind("\\score", 0, midi_marker)
+        head = ly_text[:score_start] if score_start != -1 else ly_text
+        tail = ly_text[score_start:] if score_start != -1 else ""
+    else:
+        head, tail = ly_text, ""
+
+    bar_re = re.compile(r"(%\{\s*bar\s+(\d+):\s*%\})")
+
+    def _repl(match: re.Match[str]) -> str:
+        bar_num = int(match.group(2))
+        if bar_num <= 1:
+            return match.group(1)
+        if (bar_num - 1) % bars_per_line == 0:
+            return f"\\break {match.group(1)}"
+        return f"\\noBreak {match.group(1)}"
+
+    return bar_re.sub(_repl, head) + tail
+
+
 def render_jly(
     jly_path: Path,
     output_dir: Path,
     font_name: str = "Microsoft JhengHei",
     also_png: bool = False,
     png_dpi: int = 180,
+    bars_per_line: int = 4,
 ) -> dict[str, Path]:
     jly_path = jly_path.resolve()
     if not jly_path.is_file():
@@ -97,6 +127,7 @@ def render_jly(
 
     ly_text = proc.stdout.decode("utf-8")
     ly_text = inject_cjk_font_paper_block(ly_text, font_name=font_name)
+    ly_text = inject_bars_per_line(ly_text, bars_per_line=bars_per_line)
     ly_path.write_text(ly_text, encoding="utf-8")
 
     # Step 2: Run LilyPond to produce PDF
@@ -137,6 +168,7 @@ def main() -> None:
     parser.add_argument("jly_file", type=Path, help="Path to input .jly file")
     parser.add_argument("--output-dir", type=Path, default=Path("outputs"), help="Output directory")
     parser.add_argument("--font", default="Microsoft JhengHei", help="CJK font family for LilyPond")
+    parser.add_argument("--bars-per-line", type=int, default=4, help="Fixed measures per line (0 = auto, default: 4)")
     parser.add_argument("--png", action="store_true", help="Also render PNG preview")
     args = parser.parse_args()
 
@@ -145,6 +177,7 @@ def main() -> None:
         output_dir=args.output_dir,
         font_name=args.font,
         also_png=args.png,
+        bars_per_line=args.bars_per_line,
     )
     for k, v in outputs.items():
         print(f"{k}: {v}")

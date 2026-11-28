@@ -279,6 +279,14 @@ try:
     run(
         [
             "uv", "pip", "install", "--python", lyr_py,
+            "torch==2.8.0", "torchvision==0.23.0", "torchaudio==2.8.0",
+            "--index-url", PYTORCH_CU126_INDEX,
+        ],
+        600,
+    )
+    run(
+        [
+            "uv", "pip", "install", "--python", lyr_py,
             "-c", c_lyr,
             "torch==2.8.0", "torchvision==0.23.0", "torchaudio==2.8.0",
             "ctranslate2==4.9.1", "faster-whisper==1.2.1",

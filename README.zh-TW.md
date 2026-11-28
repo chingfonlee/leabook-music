@@ -86,14 +86,21 @@ leabook-music/
 │   ├── run_sheetsage2.py     # venv #1：m-a-p/SheetSage2 轉譜
 │   └── run_lyrics_align.py   # venv #2：Demucs + WhisperX + OpenCC 繁簡映對
 ├── jianpu/
-│   ├── chord_mapper.py       # 標準／Harte 和弦 → LilyPond chordmode
-│   ├── guitar_difficulty.py  # 吉他最佳 Capo 自動計算 ＋ 三段難度簡化 (easy/standard/original)
-│   ├── build_jianpu.py       # events.json + lyrics_chars.json → .jly（支援 --capo / --difficulty）
-│   └── render_pdf.py         # .jly → .ly → .pdf / .png（含 CRLF 正規化與繁中字型注入）
+│   ├── chord_mapper.py           # 標準／Harte 和弦 → LilyPond chordmode
+│   ├── guitar_difficulty.py      # 吉他最佳 Capo 自動計算 ＋ 三段難度簡化 (easy/standard/original)
+│   ├── lyrics_verifier.py        # 音符優先官方歌詞對齊（零漏字）＋ 100% 官方純度／逐句完整性閘門
+│   ├── timing_verifier.py        # BeatGridMapper 真實小節線分段映射（0 漂移）＋ 拍點對齊驗證器
+│   ├── build_jianpu.py           # events.json + lyrics_chars.json → .jly（支援 --official-lyrics / --capo）
+│   ├── render_pdf.py             # .jly → .ly → .pdf / .png（固定每行 4 小節 + 繁中字型注入）
+│   └── verify_and_engrave_loop.py # 一鍵閉環排版與三重自動驗證入口（0 CU）
+├── docs/
+│   └── TROUBLESHOOTING_AND_LOOP.md # 實戰問題紀錄、程式碼解方與三技能閉環架構
 ├── examples/
-│   └── sample_tw.jly         # 16 小節繁體中文簡譜測試範例
+│   └── sample_tw.jly             # 16 小節繁體中文簡譜測試範例
 ├── tests/
-│   └── test_pipeline_offline.py
+│   ├── test_pipeline_offline.py
+│   ├── test_lyrics_verifier.py
+│   └── test_timing_verifier.py
 ├── inputs/                   # 放置你的 .mp3/.wav 音訊與選填 .txt 歌詞
 └── outputs/                  # 產出結果（已加入 .gitignore）
 ```
