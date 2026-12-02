@@ -24,17 +24,17 @@
 ### 2. 已完成的 6 首原創歌曲 C 調簡易吉他譜（方向 B 16 分網格最新成品）
 來源：`C:\Users\user\claudecode\leabook-MV\01-src\books\_songs`（全部 6 首 `.mp3`、原始 `.pdf` 歌詞與整理後的純文字 `.txt` 官方歌詞皆已複製到專案 `inputs/`；`.mp3` 與 `outputs/` 由 `.gitignore` 排除不進版控）。
 
-**統一彙整 PDF 資料夾（皆為方向 B 最新版本：16 分音符網格 + 圓滑線 `( ... )`、`beat_this` 小節線、`max_chars_per_note = 1`、100% 官方繁中純度、0 漏句、0.000 漂移、每行 4 小節、皆為 2 頁）**：
+**統一彙整 PDF 資料夾（皆為方向 B 最新版本：16 分音符網格 + 圓滑線 `( ... )`、`beat_this` 小節線、`max_chars_per_note = 1`、100% 官方繁中純度、0 漏句、0.000 漂移、4 小節/行＋高密度自動 2+2 防裁切、全 16/16 頁右邊界 `4.7%` 零溢出）**：
 `C:\Users\user\claudecode\leabook-music\outputs\C_easy_pdfs\`
 
 | 歌名（`song-id`） | 原調 → 彈奏調 | 小節數（`beat_this`） | 音符數 / 實唱字（官方） | `notes_per_sung_char` | 拍點與和弦驗證 | 品質閘門 | 檔名 |
 | :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
-| **如果** (`if-normals-story`) | `C 大調` → `1=C` | `58` | `296` / `256`（單遍 `173`） | `1.156` | 漂移 `0.000`、和弦落拍 `100%` | `max_chars=1`、0 漏句、2 頁 | `如果_C調簡易吉他譜.pdf` |
-| **蹦蹦跳跳的我** (`bouncing-jumping-me`) | `E 小調` → `1=C`（Capo 7 合原曲） | `58` | `240` / `197`（官方 `192`） | `1.218` | 漂移 `0.000`、和弦落拍 `100%` | `max_chars=1`、0 漏句、2 頁 | `蹦蹦跳跳的我_C調簡易吉他譜.pdf` |
-| **親愛的小楊桃** (`dear-xiao-yangtao`) | `B 大調` → `1=C` | `74` | `430` / `393`（單遍 `260`） | `1.094` | 漂移 `0.000`、和弦落拍 `98%` | `max_chars=1`、0 漏句、2 頁 | `親愛的小楊桃_C調簡易吉他譜.pdf` |
-| **像魚一樣跳躍** (`leap-like-a-fish`) | `C 大調` → `1=C`（尾段升半音 `Db`） | `63` | `407` / `374`（單遍 `304`） | `1.088` | 漂移 `0.000`、和弦落拍 `98%` | `max_chars=1`、0 漏句、2 頁 | `像魚一樣跳躍_C調簡易吉他譜.pdf` |
-| **我們的故事** (`the-people-i-love-the-songs-i-love`) | `C 大調` → `1=C` | `66`（去倍頻後） | `279` / `273`（官方 `273`） | `1.022` | 漂移 `0.000`、和弦落拍 `90%` | `max_chars=1`、0 漏句、2 頁 | `我們的故事_C調簡易吉他譜.pdf` |
-| **想回去的地方，不叫家** (`the-place-i-want-to-go-back-to-isnt-called-home`) | `Bb 大調` → `1=C` | `83` | `616` / `556`（官方 `558`） | `1.108` | 漂移 `0.000`、和弦落拍 `100%` | `max_chars=1`、0 漏句、2 頁 | `想回去的地方，不叫家_C調簡易吉他譜.pdf` |
+| **如果** (`if-normals-story`) | `C 大調` → `1=C` | `58` | `296` / `256`（單遍 `173`） | `1.156` | 漂移 `0.000`、和弦落拍 `100%` | `max_chars=1`、0 漏句、2 頁（零裁切） | `如果_C調簡易吉他譜.pdf` |
+| **蹦蹦跳跳的我** (`bouncing-jumping-me`) | `E 小調` → `1=C`（Capo 7 合原曲） | `58` | `240` / `197`（官方 `192`） | `1.218` | 漂移 `0.000`、和弦落拍 `100%` | `max_chars=1`、0 漏句、2 頁（零裁切） | `蹦蹦跳跳的我_C調簡易吉他譜.pdf` |
+| **親愛的小楊桃** (`dear-xiao-yangtao`) | `B 大調` → `1=C` | `74` | `430` / `393`（單遍 `260`） | `1.094` | 漂移 `0.000`、和弦落拍 `98%` | `max_chars=1`、0 漏句、3 頁（零裁切） | `親愛的小楊桃_C調簡易吉他譜.pdf` |
+| **像魚一樣跳躍** (`leap-like-a-fish`) | `C 大調` → `1=C`（尾段升半音 `Db`） | `63` | `407` / `374`（單遍 `304`） | `1.088` | 漂移 `0.000`、和弦落拍 `98%` | `max_chars=1`、0 漏句、3 頁（零裁切） | `像魚一樣跳躍_C調簡易吉他譜.pdf` |
+| **我們的故事** (`the-people-i-love-the-songs-i-love`) | `C 大調` → `1=C` | `66`（去倍頻後） | `279` / `273`（官方 `273`） | `1.022` | 漂移 `0.000`、和弦落拍 `90%` | `max_chars=1`、0 漏句、2 頁（零裁切） | `我們的故事_C調簡易吉他譜.pdf` |
+| **想回去的地方，不叫家** (`the-place-i-want-to-go-back-to-isnt-called-home`) | `Bb 大調` → `1=C` | `83` | `616` / `556`（官方 `558`） | `1.108` | 漂移 `0.000`、和弦落拍 `100%` | `max_chars=1`、0 漏句、4 頁（零裁切） | `想回去的地方，不叫家_C調簡易吉他譜.pdf` |
 
 > 各首歌的原始轉錄檔（`events.json`、`lyrics_chars.json`、方向 B `vocal_notes.csv` / `asr_match_log.json` / `beat_this.json`、可編輯 `.jly`、`*_loop_report.json` 與 PNG 預覽圖）皆完整保留於：
 > - `outputs\run_dear_xiao_yangtao\results\dear-xiao-yangtao\`
@@ -55,8 +55,9 @@
    - 人聲一律以 `Demucs` 分離後交由 `Xiantaidu/Vocal2Midi --quant-step 0` 抽取未量化音高音符，並以 `CPJKU/beat_this` 作為統一小節線與拍點基準（保留 SheetSage2 和弦與調性資訊）。
    - `timing_verifier.py` 內建 `regularize_downbeats()` 自動偵測並去除 `beat_this` 在抒情曲中偶發的半小節倍頻（如《我們的故事》113 半小節還原為 66 真實 4/4 小節），並以 `BeatGridMapper` 確保 `max_downbeat_drift_beats == 0.000`。
    - `vocal2midi_adapter.py` 內建曲末 ad-lib 拼音相似度防誤配修正（防止 `PinyinASR` 曲尾誤跳回第 1 句開頭）以及單句少 1 音符時的局部升格轉音／中點切分最長音符機制，確保每句 100% 不漏字且 `max_chars_per_note == 1`。
-4. **固定每行 4 小節排版（`jianpu/render_pdf.py`）**：
-   - 預設 `--bars-per-line 4`，於 `%{ bar 5/9/13... %}` 前插入 `\break`，行內小節線插入 `\noBreak`。
+4. **防裁切每行 4 小節排版與全頁邊界必檢（`jianpu/render_pdf.py`）**：
+   - 預設 `--bars-per-line 4` 與左右 `10\mm` 邊界；當高密度 16 分音符／饒舌 4 小節樂句視覺權重超過 `34.0` 時，自動對稱拆為 **2 + 2 小節**防止超出 A4 右邊界。
+   - **交件必檢事項**：不可只看第 1 頁，務必對**所有渲染出的 PNG 頁面**確認右邊界留白 `>= 4.0%`（零裁切）並抽檢高密度副歌與曲末尾段。
 5. **Colab 成本與穩定性規則（`colab/job_remote.py` / `supervise.py`）**：
    - `venv_lyrics` 維持兩段式 `cu126` 安裝避免 CUDA 12.8/12.6 ABI 衝突。
    - 多首歌曲務必以重複 `--input` 單次 Session 批次執行（5 首僅約 `0.09 CU`），並以 `--no-pdf` 交由本機 `verify_and_engrave_loop.py` 進行閉環排版。
