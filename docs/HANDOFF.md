@@ -1,8 +1,8 @@
 # leabook-music 專案交接紀錄（Session Handoff）
 
-- **更新日期**：2026-12-02
+- **更新日期**：2026-12-03
 - **專案路徑**：`C:\Users\user\claudecode\leabook-music`
-- **Git 狀態**：`main` 分支，最新已 push commit `a9050b5`（`feat: add beat-grid warping, note-first official lyrics verifier, 4-bars-per-line layout, and closed-loop QA pipeline`）
+- **Git 狀態**：`main` 分支（已推送至 `77bf24b` 後同步本次交接檔，完整包含方向 B 16 分音符引擎、圓滑線、`beat_this` 去倍頻與 `2+2` 防裁切排版）
 - **遠端倉庫**：`https://github.com/chingfonlee/leabook-music.git`
 - **詳細排錯與閉環架構文件**：[`docs/TROUBLESHOOTING_AND_LOOP.md`](./TROUBLESHOOTING_AND_LOOP.md)
 
@@ -11,9 +11,12 @@
 ## 一、本階段已完成項目
 
 ### 1. 本機與雲端工具鏈建置
-- **本機環境（Windows）**：
-  - Python venv：`C:\Users\user\claudecode\leabook-music\.venv\Scripts\python.exe`（已裝 `jianpu-ly`）
-  - 方向 B 本機隔離環境（0 CU）：`C:\Users\user\claudecode\leabook-music\outputs\tools_dirb\`（獨立安裝 `Demucs` 人聲分離、`CPJKU/beat_this` 節拍/小節線偵測、`Xiantaidu/Vocal2Midi` 歌聲轉音符與拼音強制對齊）
+- **本機環境（Windows 11 + RTX 3050 4GB + 16 核 CPU）**：
+  - Python 主 venv：`C:\Users\user\claudecode\leabook-music\.venv\Scripts\python.exe`（已裝 `jianpu-ly`、`pypinyin`）
+  - 方向 B 本機隔離環境（0 CU）：`C:\Users\user\claudecode\leabook-music\outputs\tools_dirb\`
+    - `.venv_audio`（CUDA）：`Demucs (htdemucs)` + `CPJKU/beat_this`
+    - `.venv_v2m`（CPU/DML）：`Xiantaidu/Vocal2Midi`（`PinyinASR` + `TiFA` + `GAME` + `RMVPE` 公開 ONNX 權重，位於 `outputs\tools_dirb\Vocal2Midi\`）
+    - 批次工具腳本：`outputs\tools_dirb\run_batch5_audio.py`、`run_batch5_dirb.py`
   - GNU LilyPond `2.24.4`、FFmpeg `8.1`、`yt-dlp 2026.08.19`、`node v22.23.4`
 - **全域 Skills（`C:\Users\user\.gemini\config\skills\`）**：
   1. `yt-dlp-downloader`：本機 YouTube MP3/MP4 下載器（自動 `--js-runtimes node`、Windows 檔名相容、UTF-8）
@@ -36,9 +39,9 @@
 | **我們的故事** (`the-people-i-love-the-songs-i-love`) | `C 大調` → `1=C` | `66`（去倍頻後） | `279` / `273`（官方 `273`） | `1.022` | 漂移 `0.000`、和弦落拍 `90%` | `max_chars=1`、0 漏句、2 頁（零裁切） | `我們的故事_C調簡易吉他譜.pdf` |
 | **想回去的地方，不叫家** (`the-place-i-want-to-go-back-to-isnt-called-home`) | `Bb 大調` → `1=C` | `83` | `616` / `556`（官方 `558`） | `1.108` | 漂移 `0.000`、和弦落拍 `100%` | `max_chars=1`、0 漏句、4 頁（零裁切） | `想回去的地方，不叫家_C調簡易吉他譜.pdf` |
 
-> 各首歌的原始轉錄檔（`events.json`、`lyrics_chars.json`、方向 B `vocal_notes.csv` / `asr_match_log.json` / `beat_this.json`、可編輯 `.jly`、`*_loop_report.json` 與 PNG 預覽圖）皆完整保留於：
-> - `outputs\run_dear_xiao_yangtao\results\dear-xiao-yangtao\`
-> - `outputs\run_batch5\results\<song-id>\`
+> 各首歌的原始轉錄與方向 B 中繼檔皆完整保留於：
+> - **SheetSage2 和弦／調性原檔**：`outputs\run_dear_xiao_yangtao\results\dear-xiao-yangtao\events.json` 與 `outputs\run_batch5\results\<song-id>\events.json`
+> - **方向 B 最新成品與中繼檔**（`vocals.wav`、`beat_this.json`、`vocal2midi_notes.csv`、`asr_match_log.txt`、`full_textgrid.TextGrid`、可編輯 `.jly`、`*_loop_report.json` 與 PNG 預覽圖）：`outputs\poc_direction_b\<song-id>\`
 > - 另有一首 YouTube 測試歌《暖暖》位於根目錄 `暖暖.mp3` 與 `outputs\run_nuannuan\`。
 
 ---
@@ -55,9 +58,9 @@
    - 人聲一律以 `Demucs` 分離後交由 `Xiantaidu/Vocal2Midi --quant-step 0` 抽取未量化音高音符，並以 `CPJKU/beat_this` 作為統一小節線與拍點基準（保留 SheetSage2 和弦與調性資訊）。
    - `timing_verifier.py` 內建 `regularize_downbeats()` 自動偵測並去除 `beat_this` 在抒情曲中偶發的半小節倍頻（如《我們的故事》113 半小節還原為 66 真實 4/4 小節），並以 `BeatGridMapper` 確保 `max_downbeat_drift_beats == 0.000`。
    - `vocal2midi_adapter.py` 內建曲末 ad-lib 拼音相似度防誤配修正（防止 `PinyinASR` 曲尾誤跳回第 1 句開頭）以及單句少 1 音符時的局部升格轉音／中點切分最長音符機制，確保每句 100% 不漏字且 `max_chars_per_note == 1`。
-4. **防裁切每行 4 小節排版與全頁邊界必檢（`jianpu/render_pdf.py`）**：
+4. **防裁切每行 4 小節排版與全頁左右邊界程式化必檢（`jianpu/render_pdf.py`）**：
    - 預設 `--bars-per-line 4` 與左右 `10\mm` 邊界；當高密度 16 分音符／饒舌 4 小節樂句視覺權重超過 `34.0` 時，自動對稱拆為 **2 + 2 小節**防止超出 A4 右邊界。
-   - **交件必檢事項**：不可只看第 1 頁，務必對**所有渲染出的 PNG 頁面**確認右邊界留白 `>= 4.0%`（零裁切）並抽檢高密度副歌與曲末尾段。
+   - **交件必檢事項**：不可只看第 1 頁，務必執行 `jianpu-guitar-engraver` Skill 內建的 PowerShell 像素掃描確認**所有渲染出的 PNG 頁面**均滿足 `left_margin >= 3.5%` 且 `right_margin >= 3.5%`（零裁切），並目視抽檢高密度副歌與曲末尾段。
 5. **Colab 成本與穩定性規則（`colab/job_remote.py` / `supervise.py`）**：
    - `venv_lyrics` 維持兩段式 `cu126` 安裝避免 CUDA 12.8/12.6 ABI 衝突。
    - 多首歌曲務必以重複 `--input` 單次 Session 批次執行（5 首僅約 `0.09 CU`），並以 `--no-pdf` 交由本機 `verify_and_engrave_loop.py` 進行閉環排版。
@@ -73,17 +76,16 @@
 # 2. 跑完整單元測試（目前 24/24 PASS：lyrics_verifier + timing_verifier + direction_b_engine）
 .\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v
 
-# 3. 方向 B 單首執行完整閉環（16 分網格 + Vocal2Midi + beat_this + 3 重閘門 + 4 小節/行 PDF + PNG，~1 秒）
+# 3. 方向 B 單首執行完整閉環（16 分網格 + Vocal2Midi + beat_this + 3 重閘門 + 4 小節/行防裁切 PDF + PNG，~1 秒）
 # （方向 B 前處理工具位於本機隔離環境 outputs\tools_dirb\）
 .\.venv\Scripts\python.exe -m jianpu.verify_and_engrave_loop `
   --events outputs\run_batch5\results\if-normals-story\events.json `
-  --asr-lyrics outputs\run_batch5\results\if-normals-story\lyrics_chars.json `
   --official-lyrics inputs\if-normals-story.txt `
-  --vocal-csv outputs\run_batch5\results\if-normals-story\vocal_notes.csv `
-  --asr-match-log outputs\run_batch5\results\if-normals-story\asr_match_log.json `
-  --beat-this-json outputs\run_batch5\results\if-normals-story\beat_this.json `
+  --vocal-csv outputs\poc_direction_b\if-normals-story\vocal2midi_notes.csv `
+  --asr-match-log outputs\poc_direction_b\if-normals-story\asr_match_log.txt `
+  --beat-this-json outputs\poc_direction_b\if-normals-story\beat_this.json `
   --grid-subdivision 16 `
-  --out-dir outputs\run_batch5\results\if-normals-story `
+  --out-dir outputs\poc_direction_b\if-normals-story `
   --title "如果" --play-key C --difficulty easy --bars-per-line 4 `
   --copy-pdf-to outputs\C_easy_pdfs\如果_C調簡易吉他譜.pdf
 
@@ -96,7 +98,6 @@
 ## 四、後續可延伸方向（Next Steps）
 
 - **精細微調個別歌曲**：
-  - 《像魚一樣跳躍》第 34 小節後原曲升半音至 `Db` 大調，若希望全曲不轉調免按封閉和弦，可直接在 `.jly` 或腳本中將後半段也轉回 C 大調。
-  - 若需產出「標準彈唱版（`--difficulty standard`，保留 `maj7 / m7 / sus4`）」或「自動最佳 Capo 版（`--play-key "" --capo auto`）」，皆可直接用現有 `events.json` 在本機 0 CU 批次重出。
-- **新歌批次轉譜**：將新歌 `.mp3` 與官方歌詞 `.txt` 放入 `inputs/`，直接呼叫 `song-to-jianpu-loop` 的 `transcribe` → `engrave` 閉環即可。
-- **將本交接檔納入版控**：若希望遠端 GitHub 同步保留 `docs/HANDOFF.md`，下一次 commit/push 即可一併送出。
+  - 《像魚一樣跳躍》原曲為 `Db` 大調，已以 `Capo 1` / `1=C` 輸出；若需針對特定段落手動潤飾音高或和弦，可直接編輯 `outputs\poc_direction_b\<song-id>\*_C_easy.jly` 後 1 秒重編 PDF。
+  - 若需產出「標準彈唱版（`--difficulty standard`，保留 `maj7 / m7 / sus4`）」或「自動最佳 Capo 版（`--play-key "" --capo auto`）」，皆可直接用現有 `events.json` + `outputs\poc_direction_b\` 中繼檔在本機 0 CU 批次重出。
+- **新歌批次轉譜**：將新歌 `.mp3` 與官方歌詞 `.txt` 放入 `inputs/`，Colab 跑一次 `SheetSage2` 取和弦／調性，再用本機 `outputs\tools_dirb\`（`Demucs` + `beat_this` + `Vocal2Midi`）與 `verify_and_engrave_loop.py` 0 CU 產出驗證版簡譜。

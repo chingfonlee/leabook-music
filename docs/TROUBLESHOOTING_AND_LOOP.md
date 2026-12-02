@@ -72,16 +72,15 @@
 ## 三、一鍵執行閉環指令（本機 0 CU）
 
 ```powershell
-# 方向 B 單首執行完整閉環（16 分網格 + Vocal2Midi + beat_this + 3 重自動驗證 → 4 小節/行 PDF + PNG）
+# 方向 B 單首執行完整閉環（16 分網格 + Vocal2Midi + beat_this + 3 重自動驗證 → 4 小節/行防裁切 PDF + PNG）
 .\.venv\Scripts\python.exe -m jianpu.verify_and_engrave_loop `
   --events outputs\run_batch5\results\if-normals-story\events.json `
-  --asr-lyrics outputs\run_batch5\results\if-normals-story\lyrics_chars.json `
   --official-lyrics inputs\if-normals-story.txt `
-  --vocal-csv outputs\run_batch5\results\if-normals-story\vocal_notes.csv `
-  --asr-match-log outputs\run_batch5\results\if-normals-story\asr_match_log.json `
-  --beat-this-json outputs\run_batch5\results\if-normals-story\beat_this.json `
+  --vocal-csv outputs\poc_direction_b\if-normals-story\vocal2midi_notes.csv `
+  --asr-match-log outputs\poc_direction_b\if-normals-story\asr_match_log.txt `
+  --beat-this-json outputs\poc_direction_b\if-normals-story\beat_this.json `
   --grid-subdivision 16 `
-  --out-dir outputs\run_batch5\results\if-normals-story `
+  --out-dir outputs\poc_direction_b\if-normals-story `
   --title "如果" `
   --play-key C `
   --difficulty easy `
