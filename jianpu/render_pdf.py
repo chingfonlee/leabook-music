@@ -51,6 +51,8 @@ def inject_cjk_font_paper_block(ly_text: str, font_name: str = "Microsoft JhengH
 
     font_block = (
         "\n\\paper {\n"
+        "  left-margin = 10\\mm\n"
+        "  right-margin = 10\\mm\n"
         "  #(define fonts\n"
         "    (make-pango-font-tree\n"
         f'      "{font_name}"\n'
@@ -68,8 +70,18 @@ def inject_cjk_font_paper_block(ly_text: str, font_name: str = "Microsoft JhengH
     return font_block + ly_text
 
 
-def inject_bars_per_line(ly_text: str, bars_per_line: int = 4) -> str:
-    """Enforce a fixed number of measures per system (default: 4 bars per line) in the visual score."""
+def inject_bars_per_line(
+    ly_text: str,
+    bars_per_line: int = 4,
+    max_visual_weight_per_line: float = 34.0,
+) -> str:
+    """Enforce a fixed number of measures per system (default: 4 bars per line) in the visual score.
+
+    To prevent horizontal right-margin overflow on dense 16th-note / rap phrases (where 4 bars can
+    hold 45-64 full-width CJK lyrics), any 4-bar group whose estimated visual width exceeds
+    `max_visual_weight_per_line` is symmetrically split into 2 + 2 bars so every line stays readable
+    and cleanly within A4 margins.
+    """
     if not bars_per_line or bars_per_line <= 0:
         return ly_text
 
@@ -84,12 +96,49 @@ def inject_bars_per_line(ly_text: str, bars_per_line: int = 4) -> str:
         head, tail = ly_text, ""
 
     bar_re = re.compile(r"(%\{\s*bar\s+(\d+):\s*%\})")
+    matches = list(bar_re.finditer(head))
+    if not matches:
+        return ly_text
+
+    # Measure visual weight of each bar (sung notes carry wide CJK lyrics = 1.0; rests = 0.45)
+    sung_re = re.compile(r'\\note-mod\s+"[1-7]')
+    rest_re = re.compile(r'\\note-mod\s+"0"')
+
+    bar_weights: dict[int, float] = {}
+    # Bar 1 spans from the start of Voice="Yb" (or head start) up to the first `%{ bar 2: %}` marker
+    voice_start = head.find('Voice="Yb"')
+    seg_start = voice_start if voice_start != -1 else 0
+    first_bar_num = int(matches[0].group(2))
+    if first_bar_num == 2:
+        bar1_seg = head[seg_start : matches[0].start()]
+        bar_weights[1] = len(sung_re.findall(bar1_seg)) * 1.0 + len(rest_re.findall(bar1_seg)) * 0.45
+
+    for idx, m in enumerate(matches):
+        b_num = int(m.group(2))
+        next_pos = matches[idx + 1].start() if idx + 1 < len(matches) else len(head)
+        seg = head[m.end() : next_pos]
+        bar_weights[b_num] = len(sung_re.findall(seg)) * 1.0 + len(rest_re.findall(seg)) * 0.45
+
+    # Decide which bar numbers get a `\break` (always at group boundaries; symmetrically split
+    # dense 4-bar groups into 2 + 2 bars to guarantee zero right-margin overflow)
+    break_bars: set[int] = set()
+    max_bar = max(bar_weights.keys(), default=1)
+    for group_start in range(1, max_bar + 1, bars_per_line):
+        if group_start > 1:
+            break_bars.add(group_start)
+        if bars_per_line >= 4 and max_visual_weight_per_line > 0:
+            group_end = min(max_bar, group_start + bars_per_line - 1)
+            group_weight = sum(bar_weights.get(b, 0.0) for b in range(group_start, group_end + 1))
+            if group_weight > max_visual_weight_per_line:
+                mid_bar = group_start + (bars_per_line // 2)
+                if mid_bar <= max_bar:
+                    break_bars.add(mid_bar)
 
     def _repl(match: re.Match[str]) -> str:
         bar_num = int(match.group(2))
         if bar_num <= 1:
             return match.group(1)
-        if (bar_num - 1) % bars_per_line == 0:
+        if bar_num in break_bars:
             return f"\\break {match.group(1)}"
         return f"\\noBreak {match.group(1)}"
 
