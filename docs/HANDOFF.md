@@ -13,29 +13,30 @@
 ### 1. 本機與雲端工具鏈建置
 - **本機環境（Windows）**：
   - Python venv：`C:\Users\user\claudecode\leabook-music\.venv\Scripts\python.exe`（已裝 `jianpu-ly`）
+  - 方向 B 本機隔離環境（0 CU）：`C:\Users\user\claudecode\leabook-music\outputs\tools_dirb\`（獨立安裝 `Demucs` 人聲分離、`CPJKU/beat_this` 節拍/小節線偵測、`Xiantaidu/Vocal2Midi` 歌聲轉音符與拼音強制對齊）
   - GNU LilyPond `2.24.4`、FFmpeg `8.1`、`yt-dlp 2026.08.19`、`node v22.23.4`
 - **全域 Skills（`C:\Users\user\.gemini\config\skills\`）**：
   1. `yt-dlp-downloader`：本機 YouTube MP3/MP4 下載器（自動 `--js-runtimes node`、Windows 檔名相容、UTF-8）
-  2. `colab-song-transcribe`：Colab L4 雲端批次轉錄（`SheetSage2` + `Demucs` + `WhisperX`，已修兩段式 `cu126` 安裝、單次多首批次、自動關機）
-  3. `jianpu-guitar-engraver`：本機 0 CU 簡譜排版與品質閘門（含 `timing_verifier.py`、`lyrics_verifier.py`、`verify_and_engrave_loop.py`、`render_pdf.py`）
-  4. `song-to-jianpu-loop`：串聯上述三技能的一鍵端對端閉環 Skill（**已由獨立 Sub Agent 透過程式碼實測 6/6 PASS，0 CU**）
+  2. `colab-song-transcribe`：Colab L4 雲端批次轉錄（`SheetSage2` + `Demucs` + `WhisperX`，提供和弦/調性/備用人聲與詞時間軸）
+  3. `jianpu-guitar-engraver`：本機 0 CU 簡譜排版與品質閘門（含 `timing_verifier.py`、`lyrics_verifier.py`、`vocal2midi_adapter.py`、`verify_and_engrave_loop.py`、`render_pdf.py`，支援方向 B 16 分音符 + 圓滑線引擎）
+  4. `song-to-jianpu-loop`：串聯上述三技能與方向 B 本機進階歌聲對齊模式的一鍵端對端閉環 Skill（**6/6 PASS，單元測試 24/24 PASS，本機 0 CU**）
 
-### 2. 已完成的 6 首原創歌曲 C 調簡易吉他譜（統一彙整）
+### 2. 已完成的 6 首原創歌曲 C 調簡易吉他譜（方向 B 16 分網格最新成品）
 來源：`C:\Users\user\claudecode\leabook-MV\01-src\books\_songs`（全部 6 首 `.mp3`、原始 `.pdf` 歌詞與整理後的純文字 `.txt` 官方歌詞皆已複製到專案 `inputs/`；`.mp3` 與 `outputs/` 由 `.gitignore` 排除不進版控）。
 
-**統一彙整 PDF 資料夾（皆為最新版本，每行 4 小節、Beat-Grid 0 漂移、100% 官方歌詞完整）**：
+**統一彙整 PDF 資料夾（皆為方向 B 最新版本：16 分音符網格 + 圓滑線 `( ... )`、`beat_this` 小節線、`max_chars_per_note = 1`、100% 官方繁中純度、0 漏句、0.000 漂移、每行 4 小節、皆為 2 頁）**：
 `C:\Users\user\claudecode\leabook-music\outputs\C_easy_pdfs\`
 
-| 歌名 | 原調 → 彈奏調 | 開頭靜音修正 | 拍點驗證 | 官方歌詞驗證 | 檔名 |
-| :--- | :--- | :---: | :---: | :---: | :--- |
-| **親愛的小楊桃** | `B 大調` → `1=C` | `1.85s` | 正拍 100%、漂移 `0.000 拍` | 20/20 句完整 (`419/419` 字) | `親愛的小楊桃_C調簡易吉他譜.pdf` |
-| **蹦蹦跳跳的我** | `E 小調` → `1=C`（Capo 7 合原曲） | `0.95s` | 正拍 100%、漂移 `0.000 拍` | 24/24 句完整 (`192/192` 字) | `蹦蹦跳跳的我_C調簡易吉他譜.pdf` |
-| **如果** | `C 大調` → `1=C` | `0.31s` | 正拍 100%、漂移 `0.000 拍` | 22/22 句完整 (`361/361` 字) | `如果_C調簡易吉他譜.pdf` |
-| **像魚一樣跳躍** | `C 大調` → `1=C`（尾段升半音 `Db`） | `0.26s` | 正拍 100%、漂移 `0.000 拍` | 22/22 句完整 (`387/387` 字) | `像魚一樣跳躍_C調簡易吉他譜.pdf` |
-| **我們的故事** | `C 大調` → `1=C` | `0.43s` | 正拍 100%、漂移 `0.000 拍` | 21/21 句完整 (`402/402` 字) | `我們的故事_C調簡易吉他譜.pdf` |
-| **想回去的地方，不叫家** | `Bb 大調` → `1=C` | `1.01s` | 正拍 100%、漂移 `0.000 拍` | 64/64 句完整 (`1018/1018` 字) | `想回去的地方，不叫家_C調簡易吉他譜.pdf` |
+| 歌名（`song-id`） | 原調 → 彈奏調 | 小節數（`beat_this`） | 音符數 / 實唱字（官方） | `notes_per_sung_char` | 拍點與和弦驗證 | 品質閘門 | 檔名 |
+| :--- | :--- | :---: | :---: | :---: | :---: | :---: | :--- |
+| **如果** (`if-normals-story`) | `C 大調` → `1=C` | `58` | `296` / `256`（單遍 `173`） | `1.156` | 漂移 `0.000`、和弦落拍 `100%` | `max_chars=1`、0 漏句、2 頁 | `如果_C調簡易吉他譜.pdf` |
+| **蹦蹦跳跳的我** (`bouncing-jumping-me`) | `E 小調` → `1=C`（Capo 7 合原曲） | `58` | `240` / `197`（官方 `192`） | `1.218` | 漂移 `0.000`、和弦落拍 `100%` | `max_chars=1`、0 漏句、2 頁 | `蹦蹦跳跳的我_C調簡易吉他譜.pdf` |
+| **親愛的小楊桃** (`dear-xiao-yangtao`) | `B 大調` → `1=C` | `74` | `430` / `393`（單遍 `260`） | `1.094` | 漂移 `0.000`、和弦落拍 `98%` | `max_chars=1`、0 漏句、2 頁 | `親愛的小楊桃_C調簡易吉他譜.pdf` |
+| **像魚一樣跳躍** (`leap-like-a-fish`) | `C 大調` → `1=C`（尾段升半音 `Db`） | `63` | `407` / `374`（單遍 `304`） | `1.088` | 漂移 `0.000`、和弦落拍 `98%` | `max_chars=1`、0 漏句、2 頁 | `像魚一樣跳躍_C調簡易吉他譜.pdf` |
+| **我們的故事** (`the-people-i-love-the-songs-i-love`) | `C 大調` → `1=C` | `66`（去倍頻後） | `279` / `273`（官方 `273`） | `1.022` | 漂移 `0.000`、和弦落拍 `90%` | `max_chars=1`、0 漏句、2 頁 | `我們的故事_C調簡易吉他譜.pdf` |
+| **想回去的地方，不叫家** (`the-place-i-want-to-go-back-to-isnt-called-home`) | `Bb 大調` → `1=C` | `83` | `616` / `556`（官方 `558`） | `1.108` | 漂移 `0.000`、和弦落拍 `100%` | `max_chars=1`、0 漏句、2 頁 | `想回去的地方，不叫家_C調簡易吉他譜.pdf` |
 
-> 各首歌的原始轉錄檔（`events.json`、`lyrics_chars.json`、`score.abc`、`*.mid`、可編輯 `.jly`、`*_loop_report.json` 與 PNG 預覽圖）皆完整保留於：
+> 各首歌的原始轉錄檔（`events.json`、`lyrics_chars.json`、方向 B `vocal_notes.csv` / `asr_match_log.json` / `beat_this.json`、可編輯 `.jly`、`*_loop_report.json` 與 PNG 預覽圖）皆完整保留於：
 > - `outputs\run_dear_xiao_yangtao\results\dear-xiao-yangtao\`
 > - `outputs\run_batch5\results\<song-id>\`
 > - 另有一首 YouTube 測試歌《暖暖》位於根目錄 `暖暖.mp3` 與 `outputs\run_nuannuan\`。
@@ -45,13 +46,18 @@
 ## 二、新 Session 必須遵守的核心工程規則（已寫入程式碼）
 
 1. **官方歌詞鐵律（`jianpu/lyrics_verifier.py`）**：
-   - 只要有官方歌詞（`.txt` / `.pdf`），**ASR（`lyrics_chars.json`）僅供時間定位參考**。
-   - 採用 **Note-First Alignment + Zero-Drop Grouping**，嚴格驗證 **100% 官方字元純度**、**`missing_lines == []`（不可漏任何一句／一字）**、**曲中不可有 `> 12` 個連續 `—`**。
-2. **真實小節線對齊鐵律（`jianpu/timing_verifier.py`）**：
-   - 一律使用 `BeatGridMapper` 依 SheetSage2 真實 `downbeats` 分段映射，自動去除開頭短靜音假小節，確保 `max_downbeat_drift_beats == 0.000`。
-3. **固定每行 4 小節排版（`jianpu/render_pdf.py`）**：
+   - 只要有官方歌詞（`.txt` / `.pdf`），**ASR（`lyrics_chars.json` 或 `PinyinASR`）僅供時間定位參考**。
+   - 採用 **Note-First Alignment + 100% 官方繁中校驗**，嚴格驗證 **100% 官方字元純度**、**`missing_lines == []`（不可漏任何一句／一字）**、**`max_chars_per_note == 1`（嚴禁雙字擠單音）**、**曲中不可有 `> 12` 個連續 `—`**。
+2. **16 分音符以拍為界拆解 + 圓滑線 `( ... )` 一字多音（`jianpu/build_jianpu.py`）**：
+   - 預設採用 `--grid-subdivision 16`（16 分音符網格），跨拍長音以拍為界拆解並正確處理附點與切分音，徹底消除 8 分網格快字碰撞。
+   - **一字多音（轉音／滑音）一律以簡譜圓滑線 `( ... )` 包裹**，讓 `jianpu-ly` 自動將單字掛載於圓滑線起始音符。**嚴禁在 `H:` 歌詞行輸出 `_`**（在 `jianpu-ly` 的 `H:` 模式中 `_` 會將兩個字黏在同一音符上，而非跳過延音音符）。
+3. **方向 B 統一時間軸與對齊保護（`jianpu/vocal2midi_adapter.py` + `jianpu/timing_verifier.py`）**：
+   - 人聲一律以 `Demucs` 分離後交由 `Xiantaidu/Vocal2Midi --quant-step 0` 抽取未量化音高音符，並以 `CPJKU/beat_this` 作為統一小節線與拍點基準（保留 SheetSage2 和弦與調性資訊）。
+   - `timing_verifier.py` 內建 `regularize_downbeats()` 自動偵測並去除 `beat_this` 在抒情曲中偶發的半小節倍頻（如《我們的故事》113 半小節還原為 66 真實 4/4 小節），並以 `BeatGridMapper` 確保 `max_downbeat_drift_beats == 0.000`。
+   - `vocal2midi_adapter.py` 內建曲末 ad-lib 拼音相似度防誤配修正（防止 `PinyinASR` 曲尾誤跳回第 1 句開頭）以及單句少 1 音符時的局部升格轉音／中點切分最長音符機制，確保每句 100% 不漏字且 `max_chars_per_note == 1`。
+4. **固定每行 4 小節排版（`jianpu/render_pdf.py`）**：
    - 預設 `--bars-per-line 4`，於 `%{ bar 5/9/13... %}` 前插入 `\break`，行內小節線插入 `\noBreak`。
-4. **Colab 成本與穩定性規則（`colab/job_remote.py` / `supervise.py`）**：
+5. **Colab 成本與穩定性規則（`colab/job_remote.py` / `supervise.py`）**：
    - `venv_lyrics` 維持兩段式 `cu126` 安裝避免 CUDA 12.8/12.6 ABI 衝突。
    - 多首歌曲務必以重複 `--input` 單次 Session 批次執行（5 首僅約 `0.09 CU`），並以 `--no-pdf` 交由本機 `verify_and_engrave_loop.py` 進行閉環排版。
 
@@ -63,14 +69,19 @@
 # 1. 驗證三技能與本機依賴是否就緒（0 CU）
 .\.venv\Scripts\python.exe "C:\Users\user\.gemini\config\skills\song-to-jianpu-loop\scripts\run_song_to_jianpu_loop.py" --preflight
 
-# 2. 跑完整驗證器單元測試（目前 8/8 PASS）
-.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*_verifier.py" -v
+# 2. 跑完整單元測試（目前 24/24 PASS：lyrics_verifier + timing_verifier + direction_b_engine）
+.\.venv\Scripts\python.exe -m unittest discover -s tests -p "test_*.py" -v
 
-# 3. 單首重新執行閉環排版（例如改為標準彈唱版或更換彈奏調，~1 秒）
+# 3. 方向 B 單首執行完整閉環（16 分網格 + Vocal2Midi + beat_this + 3 重閘門 + 4 小節/行 PDF + PNG，~1 秒）
+# （方向 B 前處理工具位於本機隔離環境 outputs\tools_dirb\）
 .\.venv\Scripts\python.exe -m jianpu.verify_and_engrave_loop `
   --events outputs\run_batch5\results\if-normals-story\events.json `
   --asr-lyrics outputs\run_batch5\results\if-normals-story\lyrics_chars.json `
   --official-lyrics inputs\if-normals-story.txt `
+  --vocal-csv outputs\run_batch5\results\if-normals-story\vocal_notes.csv `
+  --asr-match-log outputs\run_batch5\results\if-normals-story\asr_match_log.json `
+  --beat-this-json outputs\run_batch5\results\if-normals-story\beat_this.json `
+  --grid-subdivision 16 `
   --out-dir outputs\run_batch5\results\if-normals-story `
   --title "如果" --play-key C --difficulty easy --bars-per-line 4 `
   --copy-pdf-to outputs\C_easy_pdfs\如果_C調簡易吉他譜.pdf

@@ -26,7 +26,12 @@ from jianpu.lyrics_verifier import (
     verify_jly_lyrics_against_official,
 )
 from jianpu.render_pdf import render_jly
-from jianpu.timing_verifier import BeatGridMapper, verify_timing_alignment
+from jianpu.timing_verifier import BeatGridMapper, load_beat_this_json, verify_timing_alignment
+from jianpu.vocal2midi_adapter import (
+    AlignedVocalNote,
+    load_vocal2midi_csv,
+    reconcile_official_traditional_lyrics,
+)
 
 KEY_TO_PC = {
     "C": 0, "C#": 1, "Db": 1, "D": 2, "D#": 3, "Eb": 3,
@@ -338,6 +343,169 @@ def _emit_duration_tokens(pitch_tok: str, units_8th: int) -> list[str]:
     return tokens
 
 
+def _emit_span_tokens_16th(
+    pitch_tok: str,
+    start_in_bar: int,
+    end_in_bar: int,
+    *,
+    beat_size: int = 4,
+) -> list[str]:
+    """Emit jianpu-ly tokens for a single note or rest spanning [start_in_bar, end_in_bar)
+    in 16th-note slots, splitting strictly at quarter-note beat boundaries (4 slots/beat).
+
+    Supports:
+      - 16th (`s1`/`s0`), 8th (`q1`/`q0`), dotted 8th (`q1.` / `q0 s0`),
+      - quarter (`1`/`0`), dotted quarter (`1.`), half (`1 -`), dotted half (`1 - -`), whole (`1 - - -`),
+      - cross-beat ties (`~`) so every bar sums to exact `bar_16ths` with 0 barcheck warnings.
+    """
+    is_rest = pitch_tok == "0"
+    tokens: list[str] = []
+    pos = start_in_bar
+    first = True
+    prev_was_full_beat = False
+
+    while pos < end_in_bar:
+        rem = end_in_bar - pos
+        on_beat = (pos % beat_size) == 0
+
+        if on_beat and rem >= beat_size:
+            if rem == 16 and pos == 0:
+                if is_rest:
+                    tokens.extend(["0", "0", "0", "0"])
+                elif first:
+                    tokens.extend([pitch_tok, "-", "-", "-"])
+                elif prev_was_full_beat:
+                    tokens.extend(["-", "-", "-", "-"])
+                else:
+                    tokens.extend(["~", pitch_tok, "-", "-", "-"])
+                pos += 16
+                prev_was_full_beat = True
+            elif rem >= 12 and (rem == 12 or rem % beat_size == 0):
+                if is_rest:
+                    tokens.extend(["0", "0", "0"])
+                elif first:
+                    tokens.extend([pitch_tok, "-", "-"])
+                elif prev_was_full_beat:
+                    tokens.extend(["-", "-", "-"])
+                else:
+                    tokens.extend(["~", pitch_tok, "-", "-"])
+                pos += 12
+                prev_was_full_beat = True
+            elif rem >= 8:
+                if is_rest:
+                    tokens.extend(["0", "0"])
+                elif first:
+                    tokens.extend([pitch_tok, "-"])
+                elif prev_was_full_beat:
+                    tokens.extend(["-", "-"])
+                else:
+                    tokens.extend(["~", pitch_tok, "-"])
+                pos += 8
+                prev_was_full_beat = True
+            elif rem == 6 and not is_rest and first:
+                # Dotted quarter (1.5 beats = 6 sixteenths) starting cleanly on a beat
+                tokens.append(f"{pitch_tok}.")
+                pos += 6
+                prev_was_full_beat = False
+            else:
+                if is_rest:
+                    tokens.append("0")
+                elif first:
+                    tokens.append(pitch_tok)
+                elif prev_was_full_beat:
+                    tokens.append("-")
+                else:
+                    tokens.extend(["~", pitch_tok])
+                pos += beat_size
+                prev_was_full_beat = True
+        else:
+            next_beat = ((pos // beat_size) + 1) * beat_size
+            chunk_end = min(end_in_bar, next_beat)
+            chunk = chunk_end - pos  # 1, 2, or 3 sixteenths
+
+            if is_rest:
+                if chunk == 3:
+                    if pos % beat_size == 0:
+                        tokens.extend(["q0", "s0"])
+                    else:
+                        tokens.extend(["s0", "q0"])
+                elif chunk == 2:
+                    tokens.append("q0")
+                else:
+                    tokens.append("s0")
+            else:
+                if not first:
+                    tokens.append("~")
+                if chunk == 3:
+                    tokens.append(f"q{pitch_tok}.")
+                elif chunk == 2:
+                    tokens.append(f"q{pitch_tok}")
+                else:
+                    tokens.append(f"s{pitch_tok}")
+            pos = chunk_end
+            prev_was_full_beat = False
+
+        first = False
+
+    return tokens
+
+
+def _emit_bar_tokens_16th(
+    bar_slots: list[tuple[str | None, bool]],
+    *,
+    beat_size: int = 4,
+) -> list[str]:
+    """Convert a single bar of 16th-note slots `[(pitch_or_None, is_onset), ...]` into jianpu-ly tokens.
+
+    Each element is `(pitch_tok, is_onset)` where `pitch_tok is None` (or `'0'`) denotes a rest.
+    Decomposes every note and rest strictly at quarter-note beat boundaries.
+    """
+    bar_len = len(bar_slots)
+    tokens: list[str] = []
+    pos = 0
+    while pos < bar_len:
+        pitch_tok, _ = bar_slots[pos]
+        norm_pitch = "0" if (pitch_tok is None or pitch_tok == "0") else pitch_tok
+        run_end = pos + 1
+        while run_end < bar_len:
+            next_pitch, next_onset = bar_slots[run_end]
+            next_norm = "0" if (next_pitch is None or next_pitch == "0") else next_pitch
+            if next_norm != norm_pitch or next_onset:
+                break
+            run_end += 1
+        tokens.extend(_emit_span_tokens_16th(norm_pitch, pos, run_end, beat_size=beat_size))
+        pos = run_end
+    return tokens
+
+
+def _apply_legato_merge_16th(
+    grid_note_idx: list[int | None],
+    grid_onset: list[bool],
+    notes: list[NoteEvent],
+    note_is_melisma: list[bool],
+    *,
+    max_phrase_gap_sec: float = 0.35,
+) -> None:
+    """Close single-slot (1/16th-note) micro-rests between consecutive notes in the same phrase.
+
+    Prevents distracting `s0` micro-rests inside continuous vocal phrases and ensures melisma
+    notes remain contiguous with their parent note so slurs `( ... )` attach cleanly.
+    """
+    grid_len = len(grid_note_idx)
+    for t in range(1, grid_len - 1):
+        if grid_note_idx[t] is not None:
+            continue
+        prev_idx = grid_note_idx[t - 1]
+        next_idx = grid_note_idx[t + 1]
+        if prev_idx is None or next_idx is None:
+            continue
+        gap_sec = notes[next_idx].start - notes[prev_idx].end
+        next_is_mel = (next_idx < len(note_is_melisma)) and note_is_melisma[next_idx]
+        if next_is_mel or gap_sec <= max_phrase_gap_sec:
+            grid_note_idx[t] = prev_idx
+            grid_onset[t] = False
+
+
 def align_lyrics_to_notes(
     notes: list[NoteEvent],
     lyrics: list[LyricChar],
@@ -375,8 +543,19 @@ def build_jly_text(
     capo: str = "none",
     difficulty: str = "original",
     official_lyrics_text: str | None = None,
+    grid_subdivision: int = 8,
+    vocal_notes_aligned: list[AlignedVocalNote] | None = None,
+    beat_this_downbeats: list[float] | None = None,
 ) -> str:
-    """Build a barcheck-safe jianpu-ly (.jly) document from normalized song events and lyrics."""
+    """Build a barcheck-safe jianpu-ly (.jly) document from normalized song events and lyrics.
+
+    Supports both legacy 8th-note mode (`grid_subdivision=8`) and Direction-B 16th-note mode
+    (`grid_subdivision=16`, `vocal_notes_aligned`, `beat_this_downbeats`) with beat-boundary
+    rhythm decomposition and `jianpu-ly` slur `( ... )` melisma notation.
+    """
+    if grid_subdivision not in (8, 16):
+        raise ValueError(f"Unsupported grid_subdivision: {grid_subdivision!r} (expected 8 or 16)")
+
     song_title = title or song.get("title", "Untitled")
     jly_key, tonic_pc, use_flats = parse_key_signature(song.get("key", "C"))
     time_sig = song.get("time_signature", "4/4")
@@ -385,11 +564,38 @@ def build_jly_text(
     num, den = (int(x) for x in time_sig.split("/"))
     beats_per_bar = num * (4.0 / den)
     bar_8ths = int(round(beats_per_bar * 2))
+    bar_subdivs = int(round(beats_per_bar * (grid_subdivision / 4.0)))
     sec_per_beat = 60.0 / max(tempo, 30)
     sec_per_8th = sec_per_beat / 2.0
 
-    notes: list[NoteEvent] = song["notes"]
     chords: list[ChordEvent] = song["chords"]
+
+    # Resolve vocal notes (Direction-B Vocal2Midi aligned notes vs legacy SheetSage2 notes)
+    reconciled_vocal: list[AlignedVocalNote] | None = None
+    vocal2midi_stats: dict[str, Any] | None = None
+    if vocal_notes_aligned is not None:
+        if official_lyrics_text is not None:
+            reconciled_vocal, vocal2midi_stats = reconcile_official_traditional_lyrics(
+                vocal_notes_aligned,
+                official_lyrics_text,
+            )
+        else:
+            reconciled_vocal = list(vocal_notes_aligned)
+            vocal2midi_stats = {
+                "official_char_count": 0,
+                "vocal_note_count": len(reconciled_vocal),
+                "lyrical_note_count": sum(1 for n in reconciled_vocal if not n.is_melisma and n.lyric),
+                "melisma_note_count": sum(1 for n in reconciled_vocal if n.is_melisma),
+                "matched_chars": sum(1 for n in reconciled_vocal if not n.is_melisma and n.lyric),
+                "missing_official_chars": [],
+                "ignored_slices_from_log": 0,
+                "max_chars_per_note": max((len(n.lyric) for n in reconciled_vocal), default=0),
+            }
+        notes: list[NoteEvent] = [NoteEvent(n.start, n.end, n.midi) for n in reconciled_vocal]
+        note_is_melisma: list[bool] = [bool(n.is_melisma) for n in reconciled_vocal]
+    else:
+        notes = song["notes"]
+        note_is_melisma = [False] * len(notes)
 
     # Optional guitar Capo transposition & chord difficulty simplification (melody jianpu stays movable-Do!)
     capo_frets = 0
@@ -437,28 +643,40 @@ def build_jly_text(
     total_sec = max(
         [n.end for n in notes] + [c.end for c in chords] + [beats_per_bar * sec_per_beat]
     )
-    downbeats: list[float] = [float(x) for x in (song.get("downbeats") or [])]
+    if beat_this_downbeats:
+        downbeats: list[float] = [float(x) for x in beat_this_downbeats]
+        downbeat_source = "beat_this"
+    else:
+        downbeats = [float(x) for x in (song.get("downbeats") or [])]
+        downbeat_source = "events" if downbeats else "tempo_fallback"
+
     mapper = BeatGridMapper(
         downbeats=downbeats,
         bar_8ths=bar_8ths,
         fallback_sec_per_8th=sec_per_8th,
         max_sec=total_sec,
+        bar_subdivs=bar_subdivs,
     )
     total_8ths = max(bar_8ths, int(round(mapper.time_to_8th_float(total_sec))))
     total_bars = max(1, (total_8ths + bar_8ths - 1) // bar_8ths)
-    grid_len = total_bars * bar_8ths
+    grid_len = total_bars * bar_subdivs
+    chord_grid_len = total_bars * bar_8ths
 
-    # Quantize monophonic vocal melody onto beat-warped 8th-note grid without silently dropping note onsets
+    # Quantize monophonic vocal melody onto beat-warped grid without silently dropping note onsets
     grid_note_idx: list[int | None] = [None] * grid_len
     grid_onset: list[bool] = [False] * grid_len
 
     for idx, n in enumerate(notes):
-        s_slot = mapper.time_to_8th_slot(n.start, grid_len)
-        e_slot = mapper.time_to_8th_end_slot(s_slot, n.end, grid_len)
-        # If an onset lands on another note's exact onset slot, nudge +1 slot if available
-        if grid_onset[s_slot] and s_slot + 1 < grid_len and not grid_onset[s_slot + 1]:
-            s_slot += 1
-            e_slot = max(e_slot, s_slot + 1)
+        s_slot = mapper.time_to_slot(n.start, grid_len)
+        e_slot = mapper.time_to_end_slot(s_slot, n.end, grid_len)
+        # If an onset lands on another note's exact onset slot, nudge forward to the nearest free slot
+        if grid_onset[s_slot]:
+            max_nudge = 8 if reconciled_vocal is not None else 1
+            for delta in range(1, max_nudge + 1):
+                if s_slot + delta < grid_len and not grid_onset[s_slot + delta]:
+                    s_slot += delta
+                    e_slot = max(e_slot, s_slot + 1)
+                    break
         if not grid_onset[s_slot]:
             grid_note_idx[s_slot] = idx
             grid_onset[s_slot] = True
@@ -467,12 +685,20 @@ def build_jly_text(
                     grid_note_idx[t] = idx
                     grid_onset[t] = False
 
+    # Close single-slot (1/16th) micro-rests inside continuous vocal phrases in 16th-note mode
+    if grid_subdivision == 16 and notes:
+        _apply_legato_merge_16th(grid_note_idx, grid_onset, notes, note_is_melisma)
+
     # Collect exact rendered note onsets in chronological order for 1-to-1 lyric alignment
     rendered_note_indices: list[int] = [
         grid_note_idx[t] for t in range(grid_len) if grid_onset[t] and grid_note_idx[t] is not None
     ]
     assigned_by_note_idx: dict[int, str] = {}
-    if official_lyrics_text is not None and rendered_note_indices:
+    if reconciled_vocal is not None:
+        for ni in rendered_note_indices:
+            if not reconciled_vocal[ni].is_melisma:
+                assigned_by_note_idx[ni] = reconciled_vocal[ni].lyric
+    elif official_lyrics_text is not None and rendered_note_indices:
         rendered_spans = [(notes[ni].start, notes[ni].end) for ni in rendered_note_indices]
         timed_asr = [TimedChar(char=c.char, start=c.start, end=c.end) for c in lyrics]
         aligned_chars = align_official_lyrics_to_note_spans(
@@ -485,48 +711,117 @@ def build_jly_text(
         for ni, ch in enumerate(raw_assigned):
             assigned_by_note_idx[ni] = ch
 
-    # Render melody bar-by-bar (guaranteed exact bar_8ths per bar) and collect aligned Hanzi lyrics
-    bar_strings: list[str] = []
+    # Render melody bar-by-bar (guaranteed exact bar_subdivs per bar) and collect aligned Hanzi lyrics
+    bar_token_lists: list[list[str]] = []
     emitted_lyrics: list[str] = []
+    has_lyrics = bool(assigned_by_note_idx)
 
-    for b in range(total_bars):
-        b_start = b * bar_8ths
-        b_end = b_start + bar_8ths
-        tokens: list[str] = []
-        t = b_start
-        while t < b_end:
-            n_idx = grid_note_idx[t]
-            run_end = t + 1
-            while run_end < b_end and grid_note_idx[run_end] == n_idx and not grid_onset[run_end]:
-                run_end += 1
-            dur_8ths = run_end - t
-            if n_idx is None:
-                tokens.extend(_emit_duration_tokens("0", dur_8ths))
-            else:
-                pitch = midi_to_jianpu_pitch(notes[n_idx].midi, tonic_pc, use_flats=use_flats, base_midi=base_midi)
-                is_continuation_across_bar = not grid_onset[t]
-                if is_continuation_across_bar:
-                    # Tie across barline from previous bar
-                    toks = _emit_duration_tokens(pitch, dur_8ths)
-                    if toks and toks[0] != "-":
-                        tokens.append("~")
-                    tokens.extend(toks)
+    if grid_subdivision == 8 and reconciled_vocal is None:
+        # Preserve exact legacy 8th-note emission path for 100% backward compatibility
+        for b in range(total_bars):
+            b_start = b * bar_8ths
+            b_end = b_start + bar_8ths
+            tokens: list[str] = []
+            t = b_start
+            while t < b_end:
+                n_idx = grid_note_idx[t]
+                run_end = t + 1
+                while run_end < b_end and grid_note_idx[run_end] == n_idx and not grid_onset[run_end]:
+                    run_end += 1
+                dur_8ths = run_end - t
+                if n_idx is None:
+                    tokens.extend(_emit_duration_tokens("0", dur_8ths))
                 else:
-                    tokens.extend(_emit_duration_tokens(pitch, dur_8ths))
-                    if assigned_by_note_idx:
-                        ch = assigned_by_note_idx.get(n_idx, "")
-                        emitted_lyrics.append(ch if ch else "—")
-            t = run_end
-        bar_strings.append(" ".join(tokens))
+                    pitch = midi_to_jianpu_pitch(notes[n_idx].midi, tonic_pc, use_flats=use_flats, base_midi=base_midi)
+                    is_continuation_across_bar = not grid_onset[t]
+                    if is_continuation_across_bar:
+                        toks = _emit_duration_tokens(pitch, dur_8ths)
+                        if toks and toks[0] != "-":
+                            tokens.append("~")
+                        tokens.extend(toks)
+                    else:
+                        tokens.extend(_emit_duration_tokens(pitch, dur_8ths))
+                        if has_lyrics:
+                            ch = assigned_by_note_idx.get(n_idx, "")
+                            emitted_lyrics.append(ch if ch else "—")
+                t = run_end
+            bar_token_lists.append(tokens)
+    else:
+        # Direction-B / 16th-note (or Vocal2Midi melisma-aware) bar-by-bar emission with slurs `( ... )`
+        in_slur = False
+        last_note_bar_idx: int | None = None
+
+        for b in range(total_bars):
+            b_start = b * bar_subdivs
+            b_end = b_start + bar_subdivs
+            tokens = []
+            bar_token_lists.append(tokens)
+            t = b_start
+
+            while t < b_end:
+                n_idx = grid_note_idx[t]
+                run_end = t + 1
+                while run_end < b_end and grid_note_idx[run_end] == n_idx and not grid_onset[run_end]:
+                    run_end += 1
+                start_in_bar = t - b_start
+                end_in_bar = run_end - b_start
+
+                if n_idx is None:
+                    if in_slur and last_note_bar_idx is not None:
+                        bar_token_lists[last_note_bar_idx].append(")")
+                        in_slur = False
+                    if grid_subdivision == 16:
+                        tokens.extend(_emit_span_tokens_16th("0", start_in_bar, end_in_bar))
+                    else:
+                        tokens.extend(_emit_duration_tokens("0", end_in_bar - start_in_bar))
+                    last_note_bar_idx = None
+                else:
+                    pitch = midi_to_jianpu_pitch(notes[n_idx].midi, tonic_pc, use_flats=use_flats, base_midi=base_midi)
+                    is_continuation_across_bar = not grid_onset[t]
+                    if grid_subdivision == 16:
+                        span_toks = _emit_span_tokens_16th(pitch, start_in_bar, end_in_bar)
+                    else:
+                        span_toks = _emit_duration_tokens(pitch, end_in_bar - start_in_bar)
+
+                    if is_continuation_across_bar:
+                        # Attach tie to the end of the previous bar so LilyPond has 0 unattached-tie warnings
+                        if b > 0 and bar_token_lists[b - 1]:
+                            bar_token_lists[b - 1].append("~")
+                        tokens.extend(span_toks)
+                        last_note_bar_idx = b
+                    else:
+                        is_mel = (n_idx < len(note_is_melisma)) and note_is_melisma[n_idx]
+                        if is_mel and last_note_bar_idx is not None:
+                            if not in_slur:
+                                bar_token_lists[last_note_bar_idx].append("(")
+                                in_slur = True
+                            tokens.extend(span_toks)
+                            last_note_bar_idx = b
+                            # Do NOT emit a lyric token in H:; LilyPond \lyricsto skips slurred melisma notes!
+                        else:
+                            if in_slur and last_note_bar_idx is not None:
+                                bar_token_lists[last_note_bar_idx].append(")")
+                                in_slur = False
+                            tokens.extend(span_toks)
+                            last_note_bar_idx = b
+                            if has_lyrics:
+                                ch = assigned_by_note_idx.get(n_idx, "")
+                                emitted_lyrics.append(ch if ch else "—")
+                t = run_end
+
+        if in_slur and last_note_bar_idx is not None:
+            bar_token_lists[last_note_bar_idx].append(")")
+
+    bar_strings = [" ".join(toks) for toks in bar_token_lists]
 
     # Quantize chords onto beat-warped 8th-note grid bar-by-bar
-    chord_grid: list[str] = ["N"] * grid_len
+    chord_grid: list[str] = ["N"] * chord_grid_len
     for c in chords:
         # Ignore leading-silence N chord before Bar 1's real downbeat
         if mapper.use_grid and c.end <= mapper.leading_offset_sec + 1e-3:
             continue
-        s_slot = mapper.time_to_8th_slot(c.start, grid_len)
-        e_slot = mapper.time_to_8th_end_slot(s_slot, c.end, grid_len)
+        s_slot = mapper.time_to_8th_slot(c.start, chord_grid_len)
+        e_slot = mapper.time_to_8th_end_slot(s_slot, c.end, chord_grid_len)
         for t in range(s_slot, e_slot):
             chord_grid[t] = c.symbol
 
@@ -537,6 +832,21 @@ def build_jly_text(
         strict=False,
     )
     song["_timing_report"] = timing_rep
+    song["_grid_subdivision"] = grid_subdivision
+    song["_downbeat_source"] = downbeat_source
+    song["_vocal_notes_count"] = len(rendered_note_indices)
+    song["_max_chars_per_note"] = max(
+        (len(tok) for tok in emitted_lyrics if tok != "—"),
+        default=0,
+    )
+    if vocal2midi_stats is not None:
+        prev_stats = song.get("_vocal2midi_stats")
+        if isinstance(prev_stats, dict) and vocal2midi_stats.get("mode") == "already_reconciled":
+            song["_vocal2midi_stats"] = prev_stats
+        else:
+            if isinstance(prev_stats, dict) and prev_stats.get("ignored_slices_from_log"):
+                vocal2midi_stats["ignored_slices_from_log"] = prev_stats["ignored_slices_from_log"]
+            song["_vocal2midi_stats"] = vocal2midi_stats
 
     chord_lines: list[str] = []
     for b in range(total_bars):
@@ -610,6 +920,31 @@ def main() -> None:
         default="original",
         help="Guitar chord simplification level",
     )
+    parser.add_argument(
+        "--grid-subdivision",
+        type=int,
+        choices=[8, 16],
+        default=8,
+        help="Melody quantization grid subdivision: 8 (8th-note, default) or 16 (16th-note beat-boundary)",
+    )
+    parser.add_argument(
+        "--vocal-csv",
+        type=Path,
+        default=None,
+        help="Optional Vocal2Midi CSV (onset,offset,pitch,lyric) replacing SheetSage2 vocal notes",
+    )
+    parser.add_argument(
+        "--asr-match-log",
+        type=Path,
+        default=None,
+        help="Optional Vocal2Midi asr_match_log path for reconciliation diagnostics",
+    )
+    parser.add_argument(
+        "--beat-this-json",
+        type=Path,
+        default=None,
+        help="Optional CPJKU/beat_this JSON providing unified real downbeats/beats",
+    )
     parser.add_argument("--render-pdf", action="store_true", help="Also compile .jly into PDF via LilyPond")
     parser.add_argument("--png", action="store_true", help="Also render PNG preview (with --render-pdf)")
     args = parser.parse_args()
@@ -621,6 +956,26 @@ def main() -> None:
     if args.official_lyrics is not None:
         official_raw_text = read_official_lyrics_raw(args.official_lyrics)
 
+    vocal_notes_aligned: list[AlignedVocalNote] | None = None
+    if args.vocal_csv is not None:
+        raw_vocal = load_vocal2midi_csv(args.vocal_csv)
+        if official_raw_text is not None:
+            vocal_notes_aligned, v_stats = reconcile_official_traditional_lyrics(
+                raw_vocal,
+                official_raw_text,
+                asr_match_log_path=args.asr_match_log,
+            )
+            song["_vocal2midi_stats"] = v_stats
+        else:
+            vocal_notes_aligned = raw_vocal
+
+    beat_this_downbeats: list[float] | None = None
+    if args.beat_this_json is not None:
+        bt = load_beat_this_json(args.beat_this_json)
+        beat_this_downbeats = bt.get("downbeats") or None
+        if bt.get("estimated_bpm"):
+            song["tempo"] = float(bt["estimated_bpm"])
+
     jly_text = build_jly_text(
         song,
         lyrics,
@@ -629,6 +984,9 @@ def main() -> None:
         capo=args.capo,
         difficulty=args.difficulty,
         official_lyrics_text=official_raw_text,
+        grid_subdivision=args.grid_subdivision,
+        vocal_notes_aligned=vocal_notes_aligned,
+        beat_this_downbeats=beat_this_downbeats,
     )
 
     if official_raw_text is not None:

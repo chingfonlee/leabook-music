@@ -25,10 +25,17 @@ from jianpu.build_jianpu import (
     parse_key_signature,
 )
 from jianpu.lyrics_verifier import (
+    extract_official_lyric_lines,
     read_official_lyrics_raw,
     verify_jly_lyrics_against_official,
 )
 from jianpu.render_pdf import render_jly
+from jianpu.timing_verifier import load_beat_this_json
+from jianpu.vocal2midi_adapter import (
+    AlignedVocalNote,
+    load_vocal2midi_csv,
+    reconcile_official_traditional_lyrics,
+)
 
 
 def compute_capo_for_play_key(orig_tonic_pc: int, play_key: str) -> tuple[int, str]:
@@ -55,10 +62,34 @@ def run_closed_loop(
     copy_pdf_to: Path | None = None,
     max_dash_run: int = 12,
     strict: bool = True,
+    grid_subdivision: int = 8,
+    vocal_csv_path: Path | None = None,
+    asr_match_log_path: Path | None = None,
+    beat_this_json_path: Path | None = None,
 ) -> dict:
     song = load_song_events(events_path)
     asr_lyrics = load_lyrics_chars(asr_lyrics_path)
     official_raw = read_official_lyrics_raw(official_lyrics_path) if official_lyrics_path else None
+
+    vocal_notes_aligned: list[AlignedVocalNote] | None = None
+    if vocal_csv_path is not None:
+        raw_vocal = load_vocal2midi_csv(vocal_csv_path)
+        if official_raw is not None:
+            vocal_notes_aligned, v_stats = reconcile_official_traditional_lyrics(
+                raw_vocal,
+                official_raw,
+                asr_match_log_path=asr_match_log_path,
+            )
+            song["_vocal2midi_stats"] = v_stats
+        else:
+            vocal_notes_aligned = raw_vocal
+
+    beat_this_downbeats: list[float] | None = None
+    if beat_this_json_path is not None:
+        bt = load_beat_this_json(beat_this_json_path)
+        beat_this_downbeats = bt.get("downbeats") or None
+        if bt.get("estimated_bpm"):
+            song["tempo"] = float(bt["estimated_bpm"])
 
     orig_key_str = song.get("key", "C")
     jly_key, tonic_pc, _ = parse_key_signature(orig_key_str)
@@ -88,6 +119,9 @@ def run_closed_loop(
         capo=capo_arg,
         difficulty=difficulty,
         official_lyrics_text=official_raw,
+        grid_subdivision=grid_subdivision,
+        vocal_notes_aligned=vocal_notes_aligned,
+        beat_this_downbeats=beat_this_downbeats,
     )
 
     # Normalize 1=<target_jly_key> and clean bar-start unattached ties '| ~ '
@@ -159,16 +193,40 @@ def run_closed_loop(
         engrave_gate["message"] = "BLOCKED: skipped PDF rendering because lyrics/timing gate failed in strict mode."
 
     all_passed = lyrics_gate["passed"] and timing_gate["passed"] and engrave_gate["passed"]
+    official_chars_count = (
+        sum(len(ln) for ln in extract_official_lyric_lines(official_raw))
+        if official_raw is not None
+        else 0
+    )
+    vocal_notes_count = int(song.get("_vocal_notes_count", 0))
+    v_stats = song.get("_vocal2midi_stats")
+    if isinstance(v_stats, dict) and "lyrical_note_count" in v_stats:
+        effective_sung_chars = int(v_stats["lyrical_note_count"])
+    elif not lyrics_gate.get("skipped", True):
+        effective_sung_chars = int(lyrics_gate.get("total_emitted_chars", 0))
+    else:
+        effective_sung_chars = official_chars_count
+    notes_per_sung_char = round(vocal_notes_count / max(1, effective_sung_chars), 3)
+
     result = {
         "passed": all_passed,
         "title": title,
         "jly": str(out_jly),
+        "grid_subdivision": int(song.get("_grid_subdivision", grid_subdivision)),
+        "downbeat_source": str(song.get("_downbeat_source", "events")),
+        "max_chars_per_note": int(song.get("_max_chars_per_note", 0)),
+        "vocal_notes_count": vocal_notes_count,
+        "official_chars_count": official_chars_count,
+        "effective_sung_chars": effective_sung_chars,
+        "notes_per_sung_char": notes_per_sung_char,
         "gates": {
             "lyrics": lyrics_gate,
             "timing": timing_gate,
             "engrave": engrave_gate,
         },
     }
+    if "_vocal2midi_stats" in song:
+        result["vocal2midi_stats"] = song["_vocal2midi_stats"]
     report_path = out_dir / f"{out_jly.stem}_loop_report.json"
     report_path.write_text(json.dumps(result, ensure_ascii=False, indent=2), encoding="utf-8")
     return result
@@ -185,6 +243,16 @@ def main() -> int:
     parser.add_argument("--capo", default="auto", help="Fallback capo mode when --play-key is empty")
     parser.add_argument("--difficulty", choices=["easy", "standard", "original"], default="easy")
     parser.add_argument("--bars-per-line", type=int, default=4, help="Fixed measures per line (default: 4)")
+    parser.add_argument(
+        "--grid-subdivision",
+        type=int,
+        choices=[8, 16],
+        default=8,
+        help="Melody quantization grid subdivision: 8 (default) or 16 (Direction-B 16th-note)",
+    )
+    parser.add_argument("--vocal-csv", type=Path, default=None, help="Optional Vocal2Midi CSV (onset,offset,pitch,lyric)")
+    parser.add_argument("--asr-match-log", type=Path, default=None, help="Optional Vocal2Midi asr_match_log path")
+    parser.add_argument("--beat-this-json", type=Path, default=None, help="Optional CPJKU/beat_this JSON path")
     parser.add_argument("--copy-pdf-to", type=Path, default=None, help="Optional destination path to copy verified PDF")
     parser.add_argument("--no-strict", action="store_true", help="Still compile PDF even if a verification gate fails")
     args = parser.parse_args()
@@ -201,6 +269,10 @@ def main() -> int:
         bars_per_line=args.bars_per_line,
         copy_pdf_to=args.copy_pdf_to,
         strict=not args.no_strict,
+        grid_subdivision=args.grid_subdivision,
+        vocal_csv_path=args.vocal_csv,
+        asr_match_log_path=args.asr_match_log,
+        beat_this_json_path=args.beat_this_json,
     )
     print(json.dumps(res, ensure_ascii=False, indent=2))
     return 0 if res["passed"] else 1

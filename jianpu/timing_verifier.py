@@ -10,9 +10,96 @@ warps every note and chord onset piecewise-linearly against SheetSage2's real do
 
 from __future__ import annotations
 
+import json
 from bisect import bisect_right
 from dataclasses import dataclass
-from typing import Sequence
+from pathlib import Path
+from typing import Any, Sequence
+
+
+def regularize_downbeats(
+    downbeats: Sequence[float],
+    expected_bar_sec: float | None,
+) -> list[float]:
+    """Filter half-bar (2-beat) doubled downbeats when median spacing < 0.65 * expected_bar_sec.
+
+    Some songs (e.g. slow 4/4 ballads) cause beat_this to emit downbeats every 2 beats
+    (half-bar frequency doubling). When `len(downbeats) >= 6` and the median inter-downbeat
+    interval is `< 0.65 * expected_bar_sec`, greedily select real barlines spaced close to
+    `expected_bar_sec` (at least `>= 0.72 * expected_bar_sec`).
+    """
+    raw = sorted({round(float(x), 4) for x in downbeats if float(x) >= 0.0})
+    if expected_bar_sec is None or expected_bar_sec <= 0.2 or len(raw) < 6:
+        return raw
+
+    diffs = sorted(raw[i + 1] - raw[i] for i in range(len(raw) - 1) if raw[i + 1] - raw[i] > 0.05)
+    if not diffs:
+        return raw
+    med_diff = diffs[len(diffs) // 2]
+    if med_diff >= 0.65 * expected_bar_sec:
+        return raw
+
+    # Skip leading micro-bar silence if present
+    start_idx = 0
+    while start_idx + 2 < len(raw) and (raw[start_idx + 1] - raw[start_idx]) < 0.55 * med_diff:
+        start_idx += 1
+
+    kept = [raw[start_idx]]
+    i = start_idx + 1
+    min_step = 0.72 * expected_bar_sec
+    while i < len(raw):
+        best_j = -1
+        best_err = float("inf")
+        j = i
+        while j < len(raw):
+            step = raw[j] - kept[-1]
+            if step >= min_step:
+                err = abs(step - expected_bar_sec)
+                if err < best_err:
+                    best_err = err
+                    best_j = j
+                elif step > expected_bar_sec:
+                    break
+            j += 1
+        if best_j == -1:
+            break
+        kept.append(raw[best_j])
+        i = best_j + 1
+    return kept if len(kept) >= 3 else raw
+
+
+def load_beat_this_json(path: Path, *, beats_per_bar: int = 4) -> dict[str, Any]:
+    """Load CPJKU/beat_this JSON containing `beats`, `downbeats`, and `estimated_bpm`."""
+    p = Path(path)
+    if not p.is_file():
+        raise FileNotFoundError(f"beat_this JSON not found: {p}")
+
+    raw = json.loads(p.read_text(encoding="utf-8-sig"))
+    if not isinstance(raw, dict):
+        raise ValueError(f"Expected JSON object in {p}, got {type(raw).__name__}")
+
+    beats = sorted(float(x) for x in (raw.get("beats") or []) if float(x) >= 0.0)
+    downbeats = sorted(float(x) for x in (raw.get("downbeats") or []) if float(x) >= 0.0)
+
+    bpm_raw = raw.get("estimated_bpm", raw.get("bpm", raw.get("tempo")))
+    if bpm_raw is not None:
+        estimated_bpm = float(bpm_raw)
+    elif len(beats) >= 2:
+        diffs = sorted(beats[i + 1] - beats[i] for i in range(len(beats) - 1) if beats[i + 1] - beats[i] > 0.1)
+        med_beat = diffs[len(diffs) // 2] if diffs else 0.6
+        estimated_bpm = round(60.0 / med_beat, 2)
+    else:
+        estimated_bpm = 90.0
+
+    if estimated_bpm > 0.0 and beats_per_bar >= 2:
+        expected_bar_sec = float(beats_per_bar) * (60.0 / estimated_bpm)
+        downbeats = regularize_downbeats(downbeats, expected_bar_sec)
+
+    result = dict(raw)
+    result["beats"] = beats
+    result["downbeats"] = downbeats
+    result["estimated_bpm"] = estimated_bpm
+    return result
 
 
 class TimingVerificationError(ValueError):
@@ -33,7 +120,7 @@ class TimingVerificationReport:
 
 
 class BeatGridMapper:
-    """Piecewise-linear mapper from audio seconds -> exact 8th-note grid slots using real downbeats."""
+    """Piecewise-linear mapper from audio seconds -> exact 8th-note or 16th-note grid slots using real downbeats."""
 
     def __init__(
         self,
@@ -41,15 +128,19 @@ class BeatGridMapper:
         bar_8ths: int,
         fallback_sec_per_8th: float,
         max_sec: float,
+        *,
+        bar_subdivs: int | None = None,
     ) -> None:
         self.bar_8ths = max(1, int(bar_8ths))
+        self.bar_subdivs = max(1, int(bar_subdivs)) if bar_subdivs is not None else self.bar_8ths
         self.fallback_sec_per_8th = max(0.05, float(fallback_sec_per_8th))
         self.use_grid = False
         self.leading_offset_sec = 0.0
         self.downbeats: list[float] = []
 
-        # Deduplicate & sort downbeats
-        raw = sorted({round(float(x), 4) for x in downbeats if float(x) >= 0.0})
+        # Deduplicate, regularize half-bar doubled downbeats, & sort downbeats
+        expected_bar_sec = self.bar_8ths * self.fallback_sec_per_8th
+        raw = regularize_downbeats(downbeats, expected_bar_sec)
         if len(raw) >= 3:
             diffs = [raw[i + 1] - raw[i] for i in range(len(raw) - 1) if raw[i + 1] - raw[i] > 0.05]
             if diffs:
@@ -108,6 +199,24 @@ class BeatGridMapper:
 
     def time_to_8th_end_slot(self, start_slot: int, end_t: float, grid_len: int) -> int:
         pos = int(round(self.time_to_8th_float(end_t)))
+        return max(start_slot + 1, min(grid_len, pos))
+
+    def time_to_slot_float(self, t: float) -> float:
+        """Map timestamp `t` (seconds) to continuous subdivision position (0.0 = Bar 1 Beat 1).
+
+        When `bar_subdivs == bar_8ths` (8th-note grid), identical to `time_to_8th_float(t)`.
+        When `bar_subdivs == 2 * bar_8ths` (16th-note grid), returns 16th-note position.
+        """
+        if self.bar_subdivs == self.bar_8ths:
+            return self.time_to_8th_float(t)
+        return self.time_to_8th_float(t) * (self.bar_subdivs / float(self.bar_8ths))
+
+    def time_to_slot(self, t: float, grid_len: int) -> int:
+        pos = int(round(self.time_to_slot_float(t)))
+        return max(0, min(grid_len - 1, pos))
+
+    def time_to_end_slot(self, start_slot: int, end_t: float, grid_len: int) -> int:
+        pos = int(round(self.time_to_slot_float(end_t)))
         return max(start_slot + 1, min(grid_len, pos))
 
 
