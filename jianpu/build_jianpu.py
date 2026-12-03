@@ -72,6 +72,50 @@ class LyricChar:
     end: float
 
 
+@dataclass
+class QuantizedNote:
+    """A single quantized vocal note on the beat-warped grid (cross-bar ties merged)."""
+
+    start_slot: int
+    end_slot: int
+    midi: int
+    lyric: str
+    is_melisma: bool
+    note_idx: int
+
+
+@dataclass
+class QuantizedScore:
+    """Shared quantized score representation used by both `.jly`/PDF engraving and `.ustx` export."""
+
+    title: str
+    orig_key: str
+    jly_key: str
+    tonic_pc: int
+    use_flats: bool
+    time_signature: str
+    num: int
+    den: int
+    beats_per_bar: float
+    tempo: float
+    grid_subdivision: int
+    bar_8ths: int
+    bar_subdivs: int
+    total_bars: int
+    grid_len: int
+    mapper: BeatGridMapper
+    downbeat_source: str
+    notes: list[NoteEvent]
+    note_is_melisma: list[bool]
+    grid_note_idx: list[int | None]
+    grid_onset: list[bool]
+    rendered_note_indices: list[int]
+    assigned_by_note_idx: dict[int, str]
+    quantized_notes: list[QuantizedNote]
+    reconciled_vocal: list[AlignedVocalNote] | None
+    vocal2midi_stats: dict[str, Any] | None
+
+
 def parse_key_signature(key_str: str) -> tuple[str, int, bool]:
     """Parse key string like 'G', 'A:major', 'G major', 'E minor', 'Em' into (jly_key, tonic_pc, use_flats).
 
@@ -535,37 +579,76 @@ def align_lyrics_to_notes(
     return assigned
 
 
-def build_jly_text(
+def _extract_quantized_notes(
+    grid_note_idx: list[int | None],
+    grid_onset: list[bool],
+    notes: list[NoteEvent],
+    note_is_melisma: list[bool],
+    assigned_by_note_idx: dict[int, str],
+) -> list[QuantizedNote]:
+    """Extract contiguous quantized vocal notes (merging cross-bar ties into single notes)."""
+    q_notes: list[QuantizedNote] = []
+    grid_len = len(grid_note_idx)
+    t = 0
+    has_prev_note = False
+    while t < grid_len:
+        n_idx = grid_note_idx[t]
+        if n_idx is None:
+            has_prev_note = False
+            t += 1
+            continue
+        if not grid_onset[t]:
+            # Defensive: continuation without onset should not happen globally, advance safely
+            t += 1
+            continue
+        run_end = t + 1
+        while run_end < grid_len and grid_note_idx[run_end] == n_idx and not grid_onset[run_end]:
+            run_end += 1
+
+        is_mel = bool(n_idx < len(note_is_melisma) and note_is_melisma[n_idx] and has_prev_note)
+        lyric = "" if is_mel else assigned_by_note_idx.get(n_idx, "")
+        q_notes.append(
+            QuantizedNote(
+                start_slot=t,
+                end_slot=run_end,
+                midi=notes[n_idx].midi,
+                lyric=lyric,
+                is_melisma=is_mel,
+                note_idx=n_idx,
+            )
+        )
+        has_prev_note = True
+        t = run_end
+    return q_notes
+
+
+def build_quantized_score(
     song: dict[str, Any],
-    lyrics: list[LyricChar],
+    lyrics: list[LyricChar] | None = None,
+    *,
     title: str | None = None,
-    subtitle: str | None = None,
-    capo: str = "none",
-    difficulty: str = "original",
     official_lyrics_text: str | None = None,
     grid_subdivision: int = 8,
     vocal_notes_aligned: list[AlignedVocalNote] | None = None,
     beat_this_downbeats: list[float] | None = None,
-) -> str:
-    """Build a barcheck-safe jianpu-ly (.jly) document from normalized song events and lyrics.
-
-    Supports both legacy 8th-note mode (`grid_subdivision=8`) and Direction-B 16th-note mode
-    (`grid_subdivision=16`, `vocal_notes_aligned`, `beat_this_downbeats`) with beat-boundary
-    rhythm decomposition and `jianpu-ly` slur `( ... )` melisma notation.
-    """
+) -> QuantizedScore:
+    """Build the shared quantized vocal melody & beat-grid score used by `.jly`/PDF and `.ustx`."""
     if grid_subdivision not in (8, 16):
         raise ValueError(f"Unsupported grid_subdivision: {grid_subdivision!r} (expected 8 or 16)")
 
+    lyrics_list = lyrics or []
     song_title = title or song.get("title", "Untitled")
-    jly_key, tonic_pc, use_flats = parse_key_signature(song.get("key", "C"))
+    orig_key = song.get("key", "C")
+    jly_key, tonic_pc, use_flats = parse_key_signature(orig_key)
     time_sig = song.get("time_signature", "4/4")
-    tempo = int(round(float(song.get("tempo", 90.0))))
+    tempo_float = float(song.get("tempo", 90.0))
+    tempo_int = int(round(tempo_float))
 
     num, den = (int(x) for x in time_sig.split("/"))
     beats_per_bar = num * (4.0 / den)
     bar_8ths = int(round(beats_per_bar * 2))
     bar_subdivs = int(round(beats_per_bar * (grid_subdivision / 4.0)))
-    sec_per_beat = 60.0 / max(tempo, 30)
+    sec_per_beat = 60.0 / max(tempo_int, 30)
     sec_per_8th = sec_per_beat / 2.0
 
     chords: list[ChordEvent] = song["chords"]
@@ -596,6 +679,166 @@ def build_jly_text(
     else:
         notes = song["notes"]
         note_is_melisma = [False] * len(notes)
+
+    total_sec = max(
+        [n.end for n in notes] + [c.end for c in chords] + [beats_per_bar * sec_per_beat]
+    )
+    if beat_this_downbeats:
+        downbeats: list[float] = [float(x) for x in beat_this_downbeats]
+        downbeat_source = "beat_this"
+    else:
+        downbeats = [float(x) for x in (song.get("downbeats") or [])]
+        downbeat_source = "events" if downbeats else "tempo_fallback"
+
+    mapper = BeatGridMapper(
+        downbeats=downbeats,
+        bar_8ths=bar_8ths,
+        fallback_sec_per_8th=sec_per_8th,
+        max_sec=total_sec,
+        bar_subdivs=bar_subdivs,
+    )
+    total_8ths = max(bar_8ths, int(round(mapper.time_to_8th_float(total_sec))))
+    total_bars = max(1, (total_8ths + bar_8ths - 1) // bar_8ths)
+    grid_len = total_bars * bar_subdivs
+
+    # Quantize monophonic vocal melody onto beat-warped grid without silently dropping note onsets
+    grid_note_idx: list[int | None] = [None] * grid_len
+    grid_onset: list[bool] = [False] * grid_len
+
+    for idx, n in enumerate(notes):
+        s_slot = mapper.time_to_slot(n.start, grid_len)
+        e_slot = mapper.time_to_end_slot(s_slot, n.end, grid_len)
+        # If an onset lands on another note's exact onset slot, nudge forward to the nearest free slot
+        if grid_onset[s_slot]:
+            max_nudge = 8 if reconciled_vocal is not None else 1
+            for delta in range(1, max_nudge + 1):
+                if s_slot + delta < grid_len and not grid_onset[s_slot + delta]:
+                    s_slot += delta
+                    e_slot = max(e_slot, s_slot + 1)
+                    break
+        if not grid_onset[s_slot]:
+            grid_note_idx[s_slot] = idx
+            grid_onset[s_slot] = True
+            for t in range(s_slot + 1, e_slot):
+                if grid_note_idx[t] is None:
+                    grid_note_idx[t] = idx
+                    grid_onset[t] = False
+
+    # Close single-slot (1/16th) micro-rests inside continuous vocal phrases in 16th-note mode
+    if grid_subdivision == 16 and notes:
+        _apply_legato_merge_16th(grid_note_idx, grid_onset, notes, note_is_melisma)
+
+    # Collect exact rendered note onsets in chronological order for 1-to-1 lyric alignment
+    rendered_note_indices: list[int] = [
+        grid_note_idx[t] for t in range(grid_len) if grid_onset[t] and grid_note_idx[t] is not None
+    ]
+    assigned_by_note_idx: dict[int, str] = {}
+    if reconciled_vocal is not None:
+        for ni in rendered_note_indices:
+            if not reconciled_vocal[ni].is_melisma:
+                assigned_by_note_idx[ni] = reconciled_vocal[ni].lyric
+    elif official_lyrics_text is not None and rendered_note_indices:
+        rendered_spans = [(notes[ni].start, notes[ni].end) for ni in rendered_note_indices]
+        timed_asr = [TimedChar(char=c.char, start=c.start, end=c.end) for c in lyrics_list]
+        aligned_chars = align_official_lyrics_to_note_spans(
+            rendered_spans, timed_asr, official_lyrics_text
+        )
+        for ni, ch in zip(rendered_note_indices, aligned_chars):
+            assigned_by_note_idx[ni] = ch
+    elif lyrics_list:
+        raw_assigned = align_lyrics_to_notes(notes, lyrics_list)
+        for ni, ch in enumerate(raw_assigned):
+            assigned_by_note_idx[ni] = ch
+
+    quantized_notes = _extract_quantized_notes(
+        grid_note_idx,
+        grid_onset,
+        notes,
+        note_is_melisma,
+        assigned_by_note_idx,
+    )
+
+    return QuantizedScore(
+        title=song_title,
+        orig_key=orig_key,
+        jly_key=jly_key,
+        tonic_pc=tonic_pc,
+        use_flats=use_flats,
+        time_signature=time_sig,
+        num=num,
+        den=den,
+        beats_per_bar=beats_per_bar,
+        tempo=tempo_float,
+        grid_subdivision=grid_subdivision,
+        bar_8ths=bar_8ths,
+        bar_subdivs=bar_subdivs,
+        total_bars=total_bars,
+        grid_len=grid_len,
+        mapper=mapper,
+        downbeat_source=downbeat_source,
+        notes=notes,
+        note_is_melisma=note_is_melisma,
+        grid_note_idx=grid_note_idx,
+        grid_onset=grid_onset,
+        rendered_note_indices=rendered_note_indices,
+        assigned_by_note_idx=assigned_by_note_idx,
+        quantized_notes=quantized_notes,
+        reconciled_vocal=reconciled_vocal,
+        vocal2midi_stats=vocal2midi_stats,
+    )
+
+
+def build_jly_text(
+    song: dict[str, Any],
+    lyrics: list[LyricChar],
+    title: str | None = None,
+    subtitle: str | None = None,
+    capo: str = "none",
+    difficulty: str = "original",
+    official_lyrics_text: str | None = None,
+    grid_subdivision: int = 8,
+    vocal_notes_aligned: list[AlignedVocalNote] | None = None,
+    beat_this_downbeats: list[float] | None = None,
+) -> str:
+    """Build a barcheck-safe jianpu-ly (.jly) document from normalized song events and lyrics.
+
+    Supports both legacy 8th-note mode (`grid_subdivision=8`) and Direction-B 16th-note mode
+    (`grid_subdivision=16`, `vocal_notes_aligned`, `beat_this_downbeats`) with beat-boundary
+    rhythm decomposition and `jianpu-ly` slur `( ... )` melisma notation.
+    """
+    qscore = build_quantized_score(
+        song,
+        lyrics,
+        title=title,
+        official_lyrics_text=official_lyrics_text,
+        grid_subdivision=grid_subdivision,
+        vocal_notes_aligned=vocal_notes_aligned,
+        beat_this_downbeats=beat_this_downbeats,
+    )
+
+    song_title = qscore.title
+    jly_key = qscore.jly_key
+    tonic_pc = qscore.tonic_pc
+    use_flats = qscore.use_flats
+    time_sig = qscore.time_signature
+    tempo = int(round(qscore.tempo))
+    bar_8ths = qscore.bar_8ths
+    bar_subdivs = qscore.bar_subdivs
+    total_bars = qscore.total_bars
+    grid_len = qscore.grid_len
+    chord_grid_len = total_bars * bar_8ths
+    mapper = qscore.mapper
+    downbeat_source = qscore.downbeat_source
+    notes = qscore.notes
+    note_is_melisma = qscore.note_is_melisma
+    grid_note_idx = qscore.grid_note_idx
+    grid_onset = qscore.grid_onset
+    rendered_note_indices = qscore.rendered_note_indices
+    assigned_by_note_idx = qscore.assigned_by_note_idx
+    reconciled_vocal = qscore.reconciled_vocal
+    vocal2midi_stats = qscore.vocal2midi_stats
+
+    chords: list[ChordEvent] = song["chords"]
 
     # Optional guitar Capo transposition & chord difficulty simplification (melody jianpu stays movable-Do!)
     capo_frets = 0
@@ -639,77 +882,6 @@ def build_jly_text(
 
     effective_subtitle = subtitle or capo_banner or None
     base_midi = choose_base_midi(notes, tonic_pc)
-
-    total_sec = max(
-        [n.end for n in notes] + [c.end for c in chords] + [beats_per_bar * sec_per_beat]
-    )
-    if beat_this_downbeats:
-        downbeats: list[float] = [float(x) for x in beat_this_downbeats]
-        downbeat_source = "beat_this"
-    else:
-        downbeats = [float(x) for x in (song.get("downbeats") or [])]
-        downbeat_source = "events" if downbeats else "tempo_fallback"
-
-    mapper = BeatGridMapper(
-        downbeats=downbeats,
-        bar_8ths=bar_8ths,
-        fallback_sec_per_8th=sec_per_8th,
-        max_sec=total_sec,
-        bar_subdivs=bar_subdivs,
-    )
-    total_8ths = max(bar_8ths, int(round(mapper.time_to_8th_float(total_sec))))
-    total_bars = max(1, (total_8ths + bar_8ths - 1) // bar_8ths)
-    grid_len = total_bars * bar_subdivs
-    chord_grid_len = total_bars * bar_8ths
-
-    # Quantize monophonic vocal melody onto beat-warped grid without silently dropping note onsets
-    grid_note_idx: list[int | None] = [None] * grid_len
-    grid_onset: list[bool] = [False] * grid_len
-
-    for idx, n in enumerate(notes):
-        s_slot = mapper.time_to_slot(n.start, grid_len)
-        e_slot = mapper.time_to_end_slot(s_slot, n.end, grid_len)
-        # If an onset lands on another note's exact onset slot, nudge forward to the nearest free slot
-        if grid_onset[s_slot]:
-            max_nudge = 8 if reconciled_vocal is not None else 1
-            for delta in range(1, max_nudge + 1):
-                if s_slot + delta < grid_len and not grid_onset[s_slot + delta]:
-                    s_slot += delta
-                    e_slot = max(e_slot, s_slot + 1)
-                    break
-        if not grid_onset[s_slot]:
-            grid_note_idx[s_slot] = idx
-            grid_onset[s_slot] = True
-            for t in range(s_slot + 1, e_slot):
-                if grid_note_idx[t] is None:
-                    grid_note_idx[t] = idx
-                    grid_onset[t] = False
-
-    # Close single-slot (1/16th) micro-rests inside continuous vocal phrases in 16th-note mode
-    if grid_subdivision == 16 and notes:
-        _apply_legato_merge_16th(grid_note_idx, grid_onset, notes, note_is_melisma)
-
-    # Collect exact rendered note onsets in chronological order for 1-to-1 lyric alignment
-    rendered_note_indices: list[int] = [
-        grid_note_idx[t] for t in range(grid_len) if grid_onset[t] and grid_note_idx[t] is not None
-    ]
-    assigned_by_note_idx: dict[int, str] = {}
-    if reconciled_vocal is not None:
-        for ni in rendered_note_indices:
-            if not reconciled_vocal[ni].is_melisma:
-                assigned_by_note_idx[ni] = reconciled_vocal[ni].lyric
-    elif official_lyrics_text is not None and rendered_note_indices:
-        rendered_spans = [(notes[ni].start, notes[ni].end) for ni in rendered_note_indices]
-        timed_asr = [TimedChar(char=c.char, start=c.start, end=c.end) for c in lyrics]
-        aligned_chars = align_official_lyrics_to_note_spans(
-            rendered_spans, timed_asr, official_lyrics_text
-        )
-        for ni, ch in zip(rendered_note_indices, aligned_chars):
-            assigned_by_note_idx[ni] = ch
-    elif lyrics:
-        raw_assigned = align_lyrics_to_notes(notes, lyrics)
-        for ni, ch in enumerate(raw_assigned):
-            assigned_by_note_idx[ni] = ch
 
     # Render melody bar-by-bar (guaranteed exact bar_subdivs per bar) and collect aligned Hanzi lyrics
     bar_token_lists: list[list[str]] = []
